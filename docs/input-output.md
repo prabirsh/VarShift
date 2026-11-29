@@ -82,6 +82,8 @@ The candidates for one description are sorted into one kind of answer, recorded 
 
 The best candidate comes first, with `candidate.best` true and `candidate.why` naming the rule that chose it, plus `MANE Select transcript` when its transcript is. `also` names up to three of the others. Each allele of an rs number is a different variant, so nothing is preferred among them. `show=all` prints every candidate in full, as before.
 
+Every card, including the full ones from `show=all`, has a `Data` line just before its links: the release of ClinVar and of the transcript set the answer used, and of CIViC when CIViC has evidence, as in `Data  ClinVar 2026-11-01 · CIViC 2026-11-04 · transcripts 2022-03-12`. Answers from the demo data add `(demo data)`. The `data_versions` column holds the release of every installed database.
+
 ## Transcripts shown
 
 The default transcript comes first: MANE Select, then MANE Plus Clinical, RefSeq Select, then the longest coding RefSeq transcript. GENCODE is used only where RefSeq has nothing at that position, or when you name an `ENST` transcript.

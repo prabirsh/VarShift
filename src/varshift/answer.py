@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from .advanced import flatten_advanced
 from .flags import FLAG_HELP
-from .output import LINK_LABELS, _clinvar_status
+from .output import LINK_LABELS, _clinvar_status, data_text
 from .suggest import typo_note
 
 ALSO_SHOWN = 3
@@ -110,8 +110,11 @@ def apply(answer: Answer) -> list[dict]:
 
 
 # The card: one answer, short enough to read at a glance, with the links to check it.
-def render_answer(answer: Answer, term, mode: str | None = None, links_all: bool = False, also_hint: str = "show=all") -> str:
-    """The best candidate's card. A choice has no best candidate, so it gets the choice table."""
+def render_answer(answer: Answer, term, mode: str | None = None, links_all: bool = False, also_hint: str = "show=all", data_note: str = "") -> str:
+    """The best candidate's card. A choice has no best candidate, so it gets the choice table.
+
+    data_note is added after the releases on the Data line, as "demo data" is for the demo's data set.
+    """
     if answer.best is None:
         return render_choices(answer, term)
     record = answer.best
@@ -137,6 +140,9 @@ def render_answer(answer: Answer, term, mode: str | None = None, links_all: bool
     if answer.kind == "clear":
         lines += _field(term, "Why this", _DOT.join(answer.why))
         lines += _field(term, "Also", _also_line(answer, record, also_hint))
+    data = data_text(record, data_note)
+    if data:
+        lines += _field(term, "Data", data)
     lines += _link_lines(term, record.get("links") or [], mode, links_all)
     flags = record.get("flags") or []
     for flag in flags:

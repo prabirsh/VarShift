@@ -264,7 +264,7 @@ class Session:
 
     def _card(self, item: Item) -> None:
         number = next(n for n, held in enumerate(self.items, 1) if held is item)
-        self.term.write(render_answer(item.answer, self.term, also_hint=f"all {number}"))
+        self.term.write(render_answer(item.answer, self.term, also_hint=f"all {number}", data_note="demo data" if self.demo else ""))
 
     def _all(self, rest: str) -> None:
         """Every candidate of one result in full, as show=all does for varshift annotate."""

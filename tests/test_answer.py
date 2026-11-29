@@ -8,7 +8,15 @@ from tests.test_integration import WithData
 from varshift.answer import Answer, KEY_LINKS, also_text, choice_table, decide, render_answer, render_choices, summary_line
 from varshift.flags import FLAG_HELP
 from varshift.links import link_names
+from varshift.output import render_card
 from varshift.term import QuietTerminal, Terminal
+
+DOT = " " + chr(0xB7) + " "
+
+
+def data_line(text):
+    """The card's Data line, or None."""
+    return next((line for line in text.splitlines() if line.startswith("  Data ")), None)
 
 
 def record(key, in_clinvar=False, bases=1, kind="protein", mane=None, c="NM_004333.6:c.1799T>A"):
@@ -171,15 +179,46 @@ class Card(WithData):
         term = Terminal(interactive=False, color=True, width=width) if color else QuietTerminal(width=width)
         return render_answer(decide(records), term, mode=mode, links_all=links_all)
 
-    def test_braf_v600e_fits_in_twenty_lines_and_says_why(self):
+    def test_braf_v600e_fits_in_21_lines_and_says_why(self):
         text = self.card("BRAF V600E")
         lines = text.splitlines()
-        self.assertLessEqual(len(lines), 20, text)
+        self.assertLessEqual(len(lines), 21, text)
         self.assertTrue(lines[0].startswith("BRAF V600E  ->  chr7-140453136-A-T (hg19)"), lines[0])
-        for expected in ("Why this", "Also", "c.1799_1800delinsAA", "show=all", "15 more: links=all", "HIGH", "c.1799T>A", "p.Val600Glu"):
+        for expected in ("Why this", "Also", "c.1799_1800delinsAA", "show=all", "15 more: links=all", "HIGH", "c.1799T>A", "p.Val600Glu", "Data"):
             self.assertIn(expected, text)
         for code in FLAG_HELP:
             self.assertNotIn(code, text)
+
+    def test_the_card_names_the_data_releases_it_used(self):
+        lines = self.card("BRAF V600E").splitlines()
+        data = [number for number, line in enumerate(lines) if line.startswith("  Data ")]
+        self.assertEqual(len(data), 1, lines)
+        self.assertEqual(lines[data[0]], "  Data        " + DOT.join(["ClinVar 2026-10-25", "CIViC 2026-11-01", "transcripts 2022-03-12"]))
+        # After the reasons, before the links.
+        labels = [line[2:14].strip() for line in lines]
+        self.assertLess(labels.index("Also"), data[0])
+        self.assertLess(data[0], labels.index("Check it"))
+
+    def test_civic_is_named_only_when_it_gave_evidence(self):
+        records = self.annotator.annotate_text("BRCA1 c.68_69del", "hg19")
+        self.assertEqual(records[0]["evidence"]["civic"], [], "pick a demo variant that CIViC has nothing on")
+        line = data_line(render_answer(decide(records), QuietTerminal()))
+        self.assertEqual(line, "  Data        " + DOT.join(["ClinVar 2026-10-25", "transcripts 2022-03-12"]))
+
+    def test_demo_data_says_so(self):
+        text = render_answer(decide(self.annotator.annotate_text("BRAF V600E", "hg19")), QuietTerminal(), data_note="demo data")
+        self.assertTrue(data_line(text).endswith("transcripts 2022-03-12 (demo data)"), data_line(text))
+
+    def test_no_versions_no_data_line(self):
+        records = self.annotator.annotate_text("BRAF V600E", "hg19")
+        for found in records:
+            found["versions"] = {}
+        self.assertIsNone(data_line(render_answer(decide(records), QuietTerminal())))
+
+    def test_the_full_card_names_the_releases_too(self):
+        text = render_card(self.one("BRAF V600E", "hg19"))
+        self.assertIn("  Data        " + DOT.join(["ClinVar 2026-10-25", "CIViC 2026-11-01", "transcripts 2022-03-12"]), text)
+        self.assertLess(text.index("  Data "), text.index("  Check it"))
 
     def test_lines_other_than_links_stay_inside_the_width(self):
         for width in (60, 100):

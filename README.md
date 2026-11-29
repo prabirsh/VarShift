@@ -112,13 +112,14 @@ BRAF V600E  ->  chr7-140453136-A-T (hg19)
   Why this    in ClinVar; the others aren't · MANE Select transcript
   Also        1 other DNA change gives p.Val600Glu: c.1799_1800delinsAA (2 bases, not in ClinVar).
               To see it: show=all
+  Data        ClinVar 2026-11-01 · CIViC 2026-11-04 · transcripts 2022-03-12
   Check it    ClinVar              https://www.ncbi.nlm.nih.gov/clinvar/variation/13961/
               gnomAD               https://gnomad.broadinstitute.org/variant/7-140453136-A-T?dataset=gnomad_r2_1
               ...
               15 more: links=all
 ```
 
-When nothing decides between candidates, as for an rs number with several alleles, you get a numbered table and choose. `show=all` prints every candidate in full, and `links=all` every link. `mode=tumour` puts CIViC, OncoKB and cBioPortal first, and `mode=inherited` puts ClinGen, gnomAD constraint and OMIM first; `varshift config mode=tumour` keeps it. Warnings are written as sentences, and colour is used only in a terminal.
+When nothing decides between candidates, as for an rs number with several alleles, you get a numbered table and choose. `show=all` prints every candidate in full, and `links=all` every link. `mode=tumour` puts CIViC, OncoKB and cBioPortal first, and `mode=inherited` puts ClinGen, gnomAD constraint and OMIM first; `varshift config mode=tumour` keeps it. The `Data` line says which release of ClinVar, CIViC and the transcript set the answer came from. Warnings are written as sentences, and colour is used only in a terminal.
 
 A list or VCF gets a folder in the current directory, `sample_varshift/`, or wherever `out=` says, with three reports:
 

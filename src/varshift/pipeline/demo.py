@@ -149,7 +149,7 @@ def run_demo(demo_dir_text: str | None, out: Path, force: bool = False) -> int:
 
             print("\nOne result on the screen:\n")
             term = Terminal.detect()
-            term.write(render_answer(decide(annotator.annotate_text("BRAF V600E", "hg19")), term))
+            term.write(render_answer(decide(annotator.annotate_text("BRAF V600E", "hg19")), term, data_note="demo data"))
         finally:
             store.close()
     finally:

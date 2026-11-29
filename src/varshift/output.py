@@ -560,6 +560,9 @@ def render_card(record: dict) -> str:
             lines.append(f"  {key:<20} {value}")
     if record.get("flags"):
         lines.append(f"  Warnings    {', '.join(record['flags'])}")
+    data = data_text(record)
+    if data:
+        lines.append(f"  Data        {data}")
     lines.append("  Check it")
     for link in record["links"]:
         if link.get("url"):
@@ -569,3 +572,22 @@ def render_card(record: dict) -> str:
 
 def _short_name(name: str | None) -> str:
     return name or "none"
+
+
+_DOT = " " + chr(0xB7) + " "
+
+
+def data_text(record: dict, note: str = "") -> str:
+    """The releases behind one result: ClinVar, CIViC when it gave evidence, and the transcript set.
+
+    Empty when the record carries no versions, so a card never shows a Data line with nothing in it.
+    """
+    versions = record.get("versions") or {}
+    build = (record.get("input") or {}).get("build")
+    used = [("ClinVar", f"clinvar.{build}"), ("transcripts", f"transcripts.{build}")]
+    if (record.get("evidence") or {}).get("civic"):
+        used.insert(1, ("CIViC", "civic"))
+    parts = [f"{label} {versions[key]}" for label, key in used if versions.get(key)]
+    if not parts:
+        return ""
+    return _DOT.join(parts) + (f" ({note})" if note else "")

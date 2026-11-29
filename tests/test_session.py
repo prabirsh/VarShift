@@ -44,6 +44,8 @@ class Queries(SessionTest):
         out = self.run_session("BRAF V600E", "1", "list", "", "n")
         self.assertEqual(len(self.headings(out)), 2)
         self.assertEqual(out.count("Why this"), 2)
+        self.assertEqual(out.count("\n  Data        ClinVar"), 2)
+        self.assertNotIn("(demo data)", out)
         self.assertRegex(out, r"\n\s+1  BRAF V600E\s+chr7-140453136-A-T")
         self.assertEqual(len(self.session.items), 1)
 
@@ -221,6 +223,7 @@ class NoData(SessionTest):
             out = self.run_session("1", "BRAF V600E", "save", "", opener=no_data)
         self.assertIn("Try the 12-gene demo data now", out)
         self.assertIn("Data: 12-gene demo data", out)
+        self.assertRegex(out, r"\n  Data +ClinVar [^\n]*\(demo data\)\n")
         self.assertEqual(len(self.headings(out)), 1)
         self.assertEqual(list(self.cwd.glob("varshift-demo-session-*")), [])
         with zipfile.ZipFile(self.cwd / "varshift-session-2026-11-08-1000.xlsx") as archive:
