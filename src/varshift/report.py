@@ -12,6 +12,7 @@ from collections import Counter
 from importlib import resources
 from pathlib import Path
 
+from . import __version__
 from .advanced import DATABASES, flatten_advanced
 from .flags import FLAG_HELP
 from .links import link_names
@@ -144,6 +145,7 @@ def write_html(path: Path, collected: HtmlCollector, context) -> None:
     payload = {
         "input": context.input_name,
         "generated": context.generated,
+        "tool": f"VarShift {__version__}",
         "notices": context.notices,
         "versions": context.versions,
         "advanced": installed,

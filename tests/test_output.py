@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.test_integration import WithData
-from varshift import report
+from varshift import __version__, report
 from varshift.config import is_windows_mount
 from varshift.errors import InputError
 from varshift.links import build_links, link_names
@@ -333,6 +333,12 @@ class Workbook(Folder):
     def test_all_results_keeps_every_row(self):
         self.assertEqual(len(self._sheets()["All results"]), 6)
 
+    def test_the_summary_says_which_varshift_made_it(self):
+        rows = [row for row in self._sheets()["Summary"] if row]
+        labels = [row[0] for row in rows]
+        self.assertIn(["Made by", f"VarShift {__version__}"], rows)
+        self.assertEqual(labels.index("Made by"), labels.index("Created") + 1)
+
     def test_warnings_are_explained(self):
         row = self._sheets()["Warnings explained"][1]
         self.assertEqual(row[0], "multiple_candidates")
@@ -395,6 +401,11 @@ class HtmlReport(Folder):
         self.assertEqual(payload["total"], 1)
         self.assertEqual(payload["rows"][0]["g"], "BRAF")
         self.assertEqual(payload["input"], "test.vcf")
+
+    def test_the_report_says_which_varshift_made_it(self):
+        text, payload = self._payload(self._write([RECORD]))
+        self.assertEqual(payload["tool"], f"VarShift {__version__}")
+        self.assertIn('" by " + DATA.tool', text, "the subtitle shows it after the date")
 
     def test_the_page_needs_nothing_from_the_internet(self):
         text, _ = self._payload(self._write([RECORD]))

@@ -141,7 +141,7 @@ Warnings are written as sentences on `Note` lines, while the codes stay in JSON 
 
 | Sheet | Holds |
 | - | - |
-| Summary | Input, date, counts by priority, effect and gene, and any update notice |
+| Summary | Input, date, the VarShift version that made it, counts by priority, effect and gene, and any update notice |
 | Priority | High, Medium and Review results, sorted, with reasons and the main links. Start here |
 | All results | Every result and every column, with filters |
 | Links | One row per result and database: the result number, input, gene, c. and p. names, the database, a clickable link, its label (confirmed ID or built), and its note. A database with no link for that result says why |

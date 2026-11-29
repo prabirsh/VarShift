@@ -411,7 +411,7 @@ function exportRows() {
   link.remove();
 }
 function start() {
-  document.getElementById("subtitle").textContent = [DATA.input, DATA.total.toLocaleString() + " results", "created " + DATA.generated].filter(Boolean).join("  |  ");
+  document.getElementById("subtitle").textContent = [DATA.input, DATA.total.toLocaleString() + " results", "created " + DATA.generated + (DATA.tool ? " by " + DATA.tool : "")].filter(Boolean).join("  |  ");
   const notices = document.getElementById("notices");
   const messages = DATA.notices.slice();
   if (DATA.leftOut) messages.push(DATA.leftOut.toLocaleString() + " of the lowest-priority results are left out here to keep the page quick. The TSV file has every result.");

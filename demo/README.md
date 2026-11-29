@@ -6,7 +6,18 @@ Run VarShift end to end with no download:
 varshift demo
 ```
 
-It builds a small data set from `sources/`, using exactly the same code as a real setup, then annotates:
+It builds a small data set from `sources/`, using exactly the same code as a real setup. Then it opens with one variant written three ways, as a paper, a lab report and gnomAD write it:
+
+```text
+Three names people use for one variant:
+  BRAF V600E              as a paper writes it
+  NM_004333.6:c.1799T>A   as a lab report writes it
+  chr7-140453136-A-T      as gnomAD writes it
+
+All three are one variant: chr7-140453136-A-T (hg19), chr7-140753336-A-T (hg38)
+```
+
+That last line is worked out, not written in: the demo annotates all three names, and says so only when they land on the same positions. Otherwise it shows where each one went. Then comes the answer for `BRAF V600E`, with the releases of the data it used. After that it checks 11 known variants and annotates:
 
 - [`variants.txt`](variants.txt): p., c., g. and rs inputs.
 - [`demo.hg19.vcf`](demo.hg19.vcf): a VCF. It includes a two-allele line, a wrong REF and a symbolic allele on purpose, to show how each is handled.

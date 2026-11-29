@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import xlsx
+from . import __version__, xlsx
 from .advanced import flatten_advanced, output_columns
 from .errors import InputError
 from .flags import FLAG_HELP
@@ -361,6 +361,7 @@ class ExcelSink(_FileSink):
         book.write_row(["VarShift report"], style=xlsx.TITLE)
         book.write_row(["Input", self.context.input_name])
         book.write_row(["Created", self.context.generated])
+        book.write_row(["Made by", f"VarShift {__version__}"])
         book.write_row(["Results", self.rows])
         if self._past_excel_limit:
             book.write_row(

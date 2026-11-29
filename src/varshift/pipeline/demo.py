@@ -11,7 +11,7 @@ from pathlib import Path
 from ..annotate import Annotator
 from ..answer import decide, render_answer
 from ..batch import annotate_list, annotate_vcf, vcf_columns
-from ..errors import DataError
+from ..errors import DataError, VarShiftError
 from ..genome import open_build_genome
 from ..output import ReportContext, ReportFolder, open_file_sink
 from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore
@@ -21,6 +21,12 @@ from .selftest import run_selftest
 from .manager import utc_now
 
 BUILDS = ("hg19", "hg38")
+# The demo opens with one variant written the way three sources write it.
+THREE_NAMES = (
+    ("BRAF V600E", "as a paper writes it"),
+    ("NM_004333.6:c.1799T>A", "as a lab report writes it"),
+    ("chr7-140453136-A-T", "as gnomAD writes it"),
+)
 
 
 def find_demo_dir(explicit: str | None = None) -> Path:
@@ -108,6 +114,50 @@ def build_demo_store(demo_dir: Path, data_dir: Path) -> dict:
     return manifest
 
 
+def moment_lines(found: list[tuple[str, str, dict | None]]) -> list[str]:
+    """The names with where each source writes them, then whether they really are one variant.
+
+    Each entry is (name, label, best record), the record None when the name gave nothing. The claim
+    is made only when every name lands on the same positions, so a data change can't make it false.
+    """
+    width = max(len(name) for name, _, _ in found)
+    places = [_places(record) for _, _, record in found]
+    lines = ["Three names people use for one variant:"]
+    lines += [f"  {name.ljust(width)}   {label}" for name, label, _ in found]
+    lines.append("")
+    if len(set(places)) == 1 and places[0] != _NOT_PLACED:
+        lines.append(f"All three are one variant: {places[0]}")
+    else:
+        lines.append("These names gave different variants:")
+        lines += [f"  {name.ljust(width)}   {place}" for (name, _, _), place in zip(found, places)]
+    return lines
+
+
+_NOT_PLACED = "not placed"
+
+
+def _places(record: dict | None) -> str:
+    variant = (record or {}).get("variant") or {}
+    found = [f"{variant[build]['key']} ({build})" for build in BUILDS if (variant.get(build) or {}).get("key")]
+    return ", ".join(found) or _NOT_PLACED
+
+
+def _show_moment(annotator: Annotator, term: Terminal) -> None:
+    """Annotate the three names, say whether they agree, and show the first one's answer."""
+    found, first = [], None
+    for name, label in THREE_NAMES:
+        try:
+            answer = decide(annotator.annotate_text(name, "hg19"))
+        except VarShiftError:
+            found.append((name, label, None))
+            continue
+        found.append((name, label, answer.best or answer.records[0]))
+        first = first or answer
+    term.write("\n".join(moment_lines(found)) + "\n\n")
+    if first is not None:
+        term.write(render_answer(first, term, data_note="demo data"))
+
+
 def run_demo(demo_dir_text: str | None, out: Path, force: bool = False) -> int:
     demo_dir = find_demo_dir(demo_dir_text)
     out.mkdir(parents=True, exist_ok=True)
@@ -121,6 +171,8 @@ def run_demo(demo_dir_text: str | None, out: Path, force: bool = False) -> int:
         store = DataStore(work)
         try:
             annotator = Annotator(store)
+            _show_moment(annotator, Terminal.detect())
+            print()
             results = run_selftest(store)
             failed = [r for r in results if not r["passed"]]
             print(f"Known variants: {len(results) - len(failed)} of {len(results)} passed")
@@ -146,10 +198,6 @@ def run_demo(demo_dir_text: str | None, out: Path, force: bool = False) -> int:
             counts = annotate_vcf(annotator, vcf, folder, None)
             folder.close()
             print(f"  {counts['annotated']} annotated, {counts['ref_mismatch']} REF mismatches on purpose. Open: {folder.paths[0]}")
-
-            print("\nOne result on the screen:\n")
-            term = Terminal.detect()
-            term.write(render_answer(decide(annotator.annotate_text("BRAF V600E", "hg19")), term, data_note="demo data"))
         finally:
             store.close()
     finally:
