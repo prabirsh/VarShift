@@ -29,6 +29,9 @@ report.html
 !demo/variants.txt
 !demo/sources/**
 !tests/fixtures/**
+# The sample report on the web page, made from the demo data by tools/build_sample.py.
+!docs/sample/
+!docs/sample/**
 
 # Editors and systems
 .vscode/

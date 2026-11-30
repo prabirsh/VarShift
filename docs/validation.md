@@ -182,6 +182,20 @@ The first-run and command-line work: the guided start, one answer per descriptio
 | Existing output | The demo list and VCF outputs were byte-identical before and after each change. Old columns kept their positions, and the seven new ones come after `data_versions` |
 | The full unit tests | 604 passed on Windows (6 skipped) and on WSL (3 skipped) |
 
+## Phase S checks
+
+The story people meet first: the `Data` line on every card, the demo's opening, the Why VarShift page, the sample report, the web page and the README. Run on 30 November 2026, Python 3.12.10 on Windows and 3.14.4 on WSL:
+
+| Check | Result |
+| - | - |
+| `varshift demo` on Windows and in WSL | Both open with the three names, print `All three are one variant: chr7-140453136-A-T (hg19), chr7-140753336-A-T (hg38)`, show the answer once with `(demo data)` on its `Data` line, then pass 11 of 11 known variants |
+| `BRAF V600E`, `KRAS G12D` and `BRCA1 c.68_69del` on the full hg19 data | Each `Data` line names the releases `varshift status` reports: ClinVar 2026-11-01, CIViC 2026-11-04 and transcripts 2022-03-12. CIViC is left out for `BRCA1 c.68_69del`, which CIViC has nothing on |
+| The guided start, typed through a real terminal in WSL | The answer shows the same `Data` line, without `(demo data)` |
+| `python tools/build_sample.py` with no sample there | Wrote the report, workbook and TSV (45 results), and the sample's tests passed |
+| The Why VarShift page and the README's problem table, against the November 2026 research | Re-read claim by claim. Three wordings were corrected before release (how VEP picks a transcript, what VariantValidator needs, PCGR's tiers), and one source link was replaced by the study's DOI |
+| The web page and the sample report, rendered with Microsoft Edge | Light and dark at desktop width, and at 375 pixels inside a frame of that width (Edge itself won't lay a window out narrower than 496): no sideways scrolling, the variant positions kept whole |
+| The full unit tests | 649 passed on Windows (7 skipped) and on WSL (3 skipped) |
+
 ## Speed and memory
 
 See [benchmarks](benchmarks.md).
@@ -200,6 +214,7 @@ See [benchmarks](benchmarks.md).
 | Python 3.10, 3.11 and 3.13 | Not run yet. 3.12 has run the tests and a full hg19 setup on Windows | CI, once on GitHub |
 | Excel itself | Checked with a separate reader (openpyxl): five sheets in order, filters, frozen headers, colours and links, with no warnings. The Links sheet, added since, was checked by reading the workbook's XML, and three of its links were opened. Not opened in Microsoft Excel | Open a result in Excel |
 | Typing into a Windows console | The prompts were answered through a real terminal in WSL, and a Windows console reached the prompt, but no one has typed answers into one | Try `varshift` in PowerShell |
+| The web page on GitHub Pages | Built and checked as files. Not yet served: Pages has to be switched on in the repository's settings first. The README hasn't been seen as GitHub draws it either | Switch Pages on (branch `main`, folder `/docs`), push, then open the page and the README |
 | HTML report | Tested in Chromium: filters, search, sort, details panel, keyboard, TSV export, light and dark, phone width. Not tested in Firefox or Safari | Open one there |
 | Link formats | See [the table](data-sources.md#reference-links); VarSome, OMIM and UCSC unconfirmed | Click them in a normal browser |
 | The weekly Windows task | A dry run reaches the register step in both forms, and the exact commands it launches were run and worked. The task itself has not been registered, since that changes your computer's schedule | Follow [the guide](updates.md) |

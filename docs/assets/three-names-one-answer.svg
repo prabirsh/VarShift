@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" role="img" aria-labelledby="title desc">
+<title id="title">Three names, one answer</title>
+<desc id="desc">Three names for one variant: BRAF V600E, as a paper writes it; NM_004333.6:c.1799T&gt;A, as a lab report writes it; and chr7-140453136-A-T, as gnomAD writes it. All three lead to one answer: chr7-140453136-A-T on hg19 and chr7-140753336-A-T on hg38, why this is the answer (it is in ClinVar and the others are not), and which ClinVar release said so.</desc>
+<style>
+text{font-family:'Segoe UI',system-ui,-apple-system,Roboto,Arial,sans-serif}
+.panel{fill:#f6f8fa;stroke:#d0d7de}
+.title{font-size:22px;font-weight:700;fill:#1b2733}
+.note{font-size:14px;fill:#51606f}
+.small{font-size:13px;fill:#51606f}
+.tab{fill:#ffffff;stroke:#b6c2cf}
+.name{font-family:Consolas,Menlo,monospace;font-size:16px;font-weight:600;fill:#1b2733}
+.link{fill:none;stroke:#7b8794;stroke-width:2}
+.dot{fill:#15803d}
+.terminal{fill:#11181f}
+.cardhead{font-size:14px;font-weight:700;fill:#a7e8bb}
+.code{font-family:Consolas,Menlo,monospace;font-size:15px;fill:#e4ebf2}
+.dim{font-family:Consolas,Menlo,monospace;font-size:13px;fill:#a3b2c2}
+@media (prefers-color-scheme:dark){
+.panel{fill:#1a242e;stroke:#2b3845}
+.title,.name{fill:#e4ebf2}
+.note,.small{fill:#a3b2c2}
+.tab{fill:#11181f;stroke:#4a5a6a}
+.link{stroke:#4a5a6a}
+.terminal{fill:#0b1117}
+.dot{fill:#4ade80}
+}
+</style>
+<rect class="panel" x="0.5" y="0.5" width="959" height="379" rx="12"/>
+<text class="title" x="32" y="46">Three names, one answer</text>
+<text class="note" x="32" y="72">The same variant, as three sources write it</text>
+
+<rect class="tab" x="32" y="100" width="330" height="64" rx="8"/>
+<text class="small" x="48" y="124">a paper</text>
+<text class="name" x="48" y="149">BRAF V600E</text>
+
+<rect class="tab" x="32" y="184" width="330" height="64" rx="8"/>
+<text class="small" x="48" y="208">a lab report</text>
+<text class="name" x="48" y="233">NM_004333.6:c.1799T&gt;A</text>
+
+<rect class="tab" x="32" y="268" width="330" height="64" rx="8"/>
+<text class="small" x="48" y="292">gnomAD</text>
+<text class="name" x="48" y="317">chr7-140453136-A-T</text>
+
+<path class="link" d="M362 132 C462 132 462 218 560 218"/>
+<path class="link" d="M362 216 C462 216 462 218 560 218"/>
+<path class="link" d="M362 300 C462 300 462 218 560 218"/>
+
+<rect class="terminal" x="560" y="100" width="368" height="232" rx="10"/>
+<circle class="dot" cx="560" cy="218" r="5"/>
+<text class="cardhead" x="582" y="132">One answer</text>
+<text class="code" x="582" y="162">chr7-140453136-A-T (hg19)</text>
+<text class="code" x="582" y="186">chr7-140753336-A-T (hg38)</text>
+<text class="dim" x="582" y="224">Why this</text>
+<text class="code" x="582" y="246">in ClinVar; the others aren't</text>
+<text class="dim" x="582" y="284">Data</text>
+<text class="code" x="582" y="306">ClinVar release 2026-11-01</text>
+
+<text class="note" x="32" y="362">One answer, the reason, and the database release behind it. Offline, on plain Python.</text>
+</svg>

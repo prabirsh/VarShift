@@ -4,28 +4,38 @@
 [![CodeQL](https://github.com/prabirsh/VarShift/actions/workflows/codeql.yml/badge.svg)](https://github.com/prabirsh/VarShift/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Offline variant annotation for hg19 and hg38, on Ubuntu, WSL, PowerShell and Command Prompt.** Give it a protein change, a cDNA change, a genomic position or a whole VCF. It returns the variant on both builds, HGVS names, its effect, what each database says, a review priority with its reasons, and a link to check each database yourself.
+**Three tools gave you three names for one variant? VarShift gives one answer, says why, and shows which database release said so, offline, on plain Python.**
 
-![Checking one variant by hand means many websites, while one VarShift command reports on a whole VCF](docs/assets/how-varshift-helps.svg)
+No AI: the same input and the same data give the same answer, every time.
+
+![One variant written three ways, BRAF V600E as a paper writes it, NM_004333.6:c.1799T>A as a lab report writes it and chr7-140453136-A-T as gnomAD writes it, leads to one answer: its position on hg19 and hg38, why it is the answer, and the ClinVar release it came from](docs/assets/three-names-one-answer.svg)
+
+- **If you run pipelines:** no Perl, no Docker: plain Python and a 1.7 GB download. Type BRAF V600E and get every DNA change that makes it, on hg19 and hg38, and the one ClinVar knows.
+- **If you review patients' variants:** look a variant up without uploading a patient: one answer, the reason, the source date, and a report a clinician can read.
+- **If you're learning or on a budget:** free, offline and uncapped: it keeps working after a free tier runs out.
+
+**[Open a sample report](https://prabirsh.github.io/VarShift/sample/report.html)**, with nothing to set up, or **[try it in a minute](#quick-start)**.
 
 > [!IMPORTANT]
 > VarShift is research software. Results for patient care must be checked against the linked sources and validated by your laboratory. See [how far it has been tested](#how-far-it-has-been-tested).
 
 ## The problem, and how this helps
 
+In order of how often each comes up and how much it hurts, from [the research behind VarShift](docs/why-varshift.md#the-problems-people-report).
+
 | What people face | Why | What you get |
 | - | - | - |
-| One variant, many websites | Each database has its own search and naming | One result with a labelled link per database |
-| The same variant, different names | Three major tools agreed on the c. name for only 58.52% of 164,549 ClinVar variants ([Human Genomics 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC12181866/)) | Names measured against ClinVar's, ClinVar's own names alongside, and every candidate for a p. name |
-| One protein change, several DNA changes | `BRAF V600E` can come from two DNA changes. Tools list them with equal weight, or pick one without saying which or why | One answer, and why it was chosen: in ClinVar when the others aren't, or the fewest bases changed. The others are named on one line. When nothing decides between them, you choose |
-| A typing slip ends the run | `braf val600glu` or `BRAF c.1799T-A` stops most tools with an error | Slips with one sensible reading are read correctly, and the answer says how. A guess becomes a numbered question, or `Did you mean:` in a script |
-| Patient data leaving the building | A web search sends the variant to that site | Annotation has no network code, and a test enforces it |
-| hg19 and hg38 mixed up | A wrong-build VCF can look fine | The build is read from the VCF itself, a contradiction stops the run, and both positions are shown |
-| Thousands of rows and no starting point | A VCF doesn't say what to read first | Results sorted by priority, each with its reason. It sorts only, and is not a classification |
-| Stale data nobody notices | Local databases age quietly | A notice when a newer version exists, which never slows the run |
-| Hard installs | Common tools need a runtime and a large cache | Only Python: no pip packages, no administrator rights, no API keys |
+| The same variant, different names | Three major tools agreed on the c. name for only 58.52% of 164,549 ClinVar variants ([Human Genomics, 2025](https://doi.org/10.1186/s40246-025-00778-x)) | One answer, and why it was chosen, with names checked against ClinVar's and every candidate for a p. name |
+| Tools that won't install, or whose downloads break | In November 2026 a GitHub search found 47 VEP issues about cache space, and 103 SnpEff and 63 ANNOVAR issues about downloads ([sources](docs/why-varshift.md#the-problems-people-report)) | Only Python: no pip packages, no administrator rights, no API keys. Setup shows the size and time first, and carries on if it stops |
+| One protein change, several DNA changes | `BRAF V600E` can come from two DNA changes. Tools list them with equal weight, or pick one without saying which or why ([VEP input formats, checked November 2026](https://jun2026.archive.ensembl.org/info/docs/tools/vep/vep_formats.html)) | One answer, and why it was chosen: in ClinVar when the others aren't, or the fewest bases changed. The others are named on one line. When nothing decides between them, you choose |
+| A typing slip ends the run | 41% of the names submitted to the Mutalyzer checker had errors ([Lefter et al.](https://www.biorxiv.org/content/10.1101/2020.06.24.168583.full)), and `braf val600glu` or `BRAF c.1799T-A` stops most tools | Slips with one sensible reading are read correctly, and the answer says how. A guess becomes a numbered question, or `Did you mean:` in a script |
+| One variant, many websites | Each database has its own search and naming, and curation by hand keeps growing ([Doig et al., 2022](https://doi.org/10.1186/s12920-022-01214-y)) | One result with a labelled link per database |
+| Patient data leaving the building | A web search sends the variant to that site, and free web tools are capped ([VarSome query limits](https://docs.varsome.com/en/understanding-varsome-query-limits)) | Annotation has no network code, and a test enforces it |
+| Stale data nobody notices | Local databases age quietly while classifications change: in one laboratory, 80.2% of reclassified variants of uncertain significance became benign or likely benign ([Chen et al., 2023](https://doi.org/10.1001/jamanetworkopen.2023.39571)) | Every answer names the database releases it used, and a notice says when a newer version exists, without slowing the run |
+| hg19 and hg38 mixed up | A wrong-build VCF can look fine, and some positions are unstable between the builds ([Ormond et al., 2021](https://doi.org/10.1093/bib/bbab069)) | The build is read from the VCF itself, a contradiction stops the run, and both positions are shown |
+| Thousands of rows and no starting point | A VCF doesn't say what to read first, and Excel changes gene names in lists ([Abeysooriya et al., 2021](https://pmc.ncbi.nlm.nih.gov/articles/PMC8357140)) | Results sorted by priority, each with its reason. It sorts only, and is not a classification. The workbook stores gene names as text, so Excel can't change them |
 
-[The research behind this, with sources and a comparison of other tools](docs/research.md).
+[Why VarShift: what other tools do, and where they do better](docs/why-varshift.md).
 
 ## Quick start
 
@@ -260,7 +270,8 @@ No runtime dependencies, no telemetry, HTTPS with a host allow-list, read-only d
 - [Updates](docs/updates.md)
 - [Benchmarks and requirements](docs/benchmarks.md)
 - [Validation](docs/validation.md)
-- [Research and other tools](docs/research.md)
+- [Why VarShift: other tools, and where they do better](docs/why-varshift.md)
+- [Design choices](docs/design-choices.md)
 - [Architecture](docs/architecture.md)
 - [Security](SECURITY.md) and [Contributing](CONTRIBUTING.md)
 

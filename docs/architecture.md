@@ -72,7 +72,7 @@ One file per source and build means a weekly update replaces only what changed. 
 
 **Why SQLite?** It comes with Python and needs no server. On a WSL Linux disk, a lookup measured 27 microseconds. Files open read-only, so nothing can change the data during a lookup. [How lookups work](how-lookups-work.md) goes through it step by step.
 
-**Why only standard-library code?** A tool that handles patient data benefits from having nothing to install and no dependency chain to trust. It also makes `git clone` and one install script all that's needed, on Linux and Windows alike.
+**Why only standard-library code?** A tool that handles patient data benefits from having no packages to install beyond Python, and no dependency chain to trust. It also makes `git clone` and one install script all that's needed, on Linux and Windows alike.
 
 **Why keep every candidate?** Picking one DNA change for a protein name would hide real ambiguity, so candidates are ranked and all shown.
 
@@ -80,7 +80,7 @@ One file per source and build means a weekly update replaces only what changed. 
 
 **Why spawn for worker processes?** A forked child would inherit open SQLite connections, which SQLite warns against. Spawned workers open their own, on every system.
 
-**Why an interactive HTML file rather than a local server?** It needs nothing running, and can be emailed or filed with a case. [The options that were weighed](research.md#how-results-should-be-shown).
+**Why an interactive HTML file rather than a local server?** It needs nothing running, and can be emailed or filed with a case. [The options that were weighed](design-choices.md#how-results-should-be-shown).
 
 **Why no merged verdict?** BRAF V600E shows why: ClinVar's aggregate says "Conflicting classifications of pathogenicity", while cancer sources call it oncogenic. A single merged answer would hide that disagreement.
 

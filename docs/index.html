@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VarShift, offline variant annotation</title>
+<meta name="description" content="Three tools gave you three names for one variant? VarShift gives one answer, says why, and shows which database release said so, offline, on plain Python.">
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #F7F9F8;
+  color: #14212B;
+  font: 1.125rem/1.65 "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+}
+.wrap { max-width: 46rem; margin: 0 auto; padding: 0 16px; }
+a { color: #0E6E8C; text-underline-offset: 0.15em; }
+a:focus-visible { outline: 3px solid #0E6E8C; outline-offset: 3px; border-radius: 2px; }
+code, .name, pre.terminal { font-family: "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+code { font-size: 0.9em; }
+
+.top { display: flex; justify-content: space-between; align-items: baseline; padding: 22px 0 0; }
+.wordmark { font-weight: 700; font-size: 1.2rem; letter-spacing: 0.01em; color: #14212B; text-decoration: none; }
+
+h1 { font-size: clamp(2rem, 6vw, 3.25rem); line-height: 1.12; font-weight: 600; letter-spacing: -0.012em; margin: 2.6rem 0 0.9rem; }
+.lede { font-size: clamp(1.2rem, 2.6vw, 1.45rem); line-height: 1.45; margin: 0 0 2.2rem; max-width: 54ch; }
+
+.names { margin: 0 0 1.6rem; }
+.row { display: grid; grid-template-columns: 13.5rem 1fr; gap: 1rem; align-items: baseline; padding: 0.45rem 0; }
+.src { font-style: italic; color: #5B6B73; }
+.name { font-size: clamp(1.05rem, 4.2vw, 1.6rem); font-weight: 600; overflow-wrap: anywhere; }
+mark { background: #FFF1A8; color: #14212B; padding: 0 0.12em; border-radius: 2px; }
+.sum { border-top: 2px solid #14212B; margin-top: 0.5rem; padding-top: 0.8rem; }
+.sum .name { font-size: clamp(0.95rem, 3.4vw, 1.2rem); font-weight: 500; }
+.whole { white-space: nowrap; }
+.names figcaption { color: #5B6B73; font-size: 0.95rem; margin-top: 0.6rem; }
+
+.second { margin: 0 0 1.8rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.8rem; margin: 0 0 0.8rem; }
+.button { display: inline-block; padding: 0.75rem 1.15rem; border: 1.5px solid #0E6E8C; border-radius: 6px; color: #0E6E8C; font-weight: 600; text-decoration: none; }
+.button.primary { background: #0E6E8C; color: #FFFFFF; }
+.note { color: #5B6B73; font-size: 0.98rem; margin: 0; }
+
+section { border-top: 1px solid #D5DEDB; margin-top: 3.2rem; padding-top: 1.6rem; }
+h2 { font-size: 1.5rem; line-height: 1.25; font-weight: 600; margin: 0 0 1rem; }
+dl { margin: 0; }
+dt { font-weight: 700; margin-top: 1.1rem; }
+dd { margin: 0.2rem 0 0; }
+ul { padding-left: 1.2rem; margin: 0 0 1rem; }
+li { margin: 0.35rem 0; }
+
+pre.terminal {
+  background: #14212B;
+  color: #E3ECEA;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  padding: 1rem 1.1rem;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 1rem 0 1.2rem;
+}
+.terminal .dim { color: #93A4AB; }
+
+footer { border-top: 1px solid #D5DEDB; margin: 3.2rem 0 0; padding: 1.4rem 0 2.6rem; color: #5B6B73; font-size: 0.95rem; }
+footer p { margin: 0.4rem 0; }
+
+@media (max-width: 640px) {
+  .row { grid-template-columns: 1fr; gap: 0.1rem; padding: 0.55rem 0; }
+  h1 { margin-top: 1.8rem; }
+}
+
+@media (prefers-color-scheme: dark) {
+  body { background: #10191F; color: #E3ECEA; }
+  a { color: #5CC4DE; }
+  a:focus-visible { outline-color: #5CC4DE; }
+  .wordmark { color: #E3ECEA; }
+  .src, .names figcaption, .note, footer { color: #93A4AB; }
+  mark { background: #5C4F12; color: #FFF4C2; }
+  .sum { border-top-color: #E3ECEA; }
+  .button { border-color: #5CC4DE; color: #5CC4DE; }
+  .button.primary { background: #5CC4DE; color: #0B1A20; }
+  section, footer { border-top-color: #26363F; }
+  pre.terminal { background: #0A1217; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="wordmark" href="https://github.com/prabirsh/VarShift">VarShift</a>
+    <a href="https://github.com/prabirsh/VarShift">GitHub</a>
+  </header>
+
+  <main>
+    <h1>Three tools gave you three names for one variant?</h1>
+    <p class="lede">VarShift gives one answer, says why, and shows which database release said so, offline, on plain Python.</p>
+
+    <figure class="names" aria-label="One variant, written three ways, and the one variant they are">
+      <div class="row"><span class="src">as a paper writes it</span><span class="name">BRAF <mark>V600E</mark></span></div>
+      <div class="row"><span class="src">as a lab report writes it</span><span class="name">NM_004333.6:c.<mark>1799T&gt;A</mark></span></div>
+      <div class="row"><span class="src">as gnomAD writes it</span><span class="name">chr7-<mark>140453136-A-T</mark></span></div>
+      <div class="row sum"><span class="src">all three are one variant</span><span class="name"><span class="whole">chr7-140453136-A-T</span> on hg19, <span class="whole">chr7-140753336-A-T</span> on hg38</span></div>
+      <figcaption>Highlighted: the change itself, written three ways.</figcaption>
+    </figure>
+
+    <p class="second">No AI: the same input and the same data give the same answer, every time.</p>
+
+    <div class="actions">
+      <a class="button primary" href="sample/report.html">Open the sample report</a>
+      <a class="button" href="https://github.com/prabirsh/VarShift">Get it on GitHub</a>
+    </div>
+    <p class="note">The sample is a real report, made from 12 genes of public data. It opens in your browser, with no installing.</p>
+
+    <section aria-labelledby="who">
+      <h2 id="who">Who it helps</h2>
+      <dl>
+        <dt>If you run pipelines</dt>
+        <dd>No Perl, no Docker: plain Python and a 1.7 GB download. Type BRAF V600E and get every DNA change that makes it, on hg19 and hg38, and the one ClinVar knows.</dd>
+        <dt>If you review patients' variants</dt>
+        <dd>Look a variant up without uploading a patient: one answer, the reason, the source date, and a report a clinician can read.</dd>
+        <dt>If you're learning or on a budget</dt>
+        <dd>Free, offline and uncapped: it keeps working after a free tier runs out.</dd>
+      </dl>
+    </section>
+
+    <section aria-labelledby="see">
+      <h2 id="see">See it work</h2>
+      <p>After installing, <code>varshift demo</code> builds a small data set from files that come with VarShift, with no download, and opens like this:</p>
+<pre class="terminal"><span class="dim">$ varshift demo</span>
+Three names people use for one variant:
+  BRAF V600E              as a paper writes it
+  NM_004333.6:c.1799T&gt;A   as a lab report writes it
+  chr7-140453136-A-T      as gnomAD writes it
+
+All three are one variant: chr7-140453136-A-T (hg19), chr7-140753336-A-T (hg38)
+
+BRAF V600E  -&gt;  chr7-140453136-A-T (hg19), chr7-140753336-A-T (hg38)
+  HIGH        ClinVar oncogenicity: Oncogenic &#183; ClinVar somatic impact: Tier I - Strong
+  <span class="dim">...</span>
+  Why this    in ClinVar; the others aren't &#183; MANE Select transcript
+  Data        ClinVar 2026-10-25 &#183; CIViC 2026-11-01 &#183; transcripts 2022-03-12 (demo data)</pre>
+      <p>Then type <code>varshift</code> on its own to look up variants the way a colleague wrote them, and save what you see to Excel with every link.</p>
+      <p>You need Python 3.10 or newer. On Linux or WSL run <code>sh install.sh</code>; on Windows, <code>install.ps1</code>. The <a href="https://github.com/prabirsh/VarShift#quick-start">quick start</a> has the details.</p>
+    </section>
+
+    <section aria-labelledby="not">
+      <h2 id="not">What it doesn't do</h2>
+      <ul>
+        <li>It doesn't classify variants. Its review priority sorts the results and says why; the call stays yours.</li>
+        <li>It isn't built to annotate whole genomes at scale in a pipeline. VEP is.</li>
+        <li>It needs Python and a data download: about 1.7 GB for hg19.</li>
+        <li>It is research software. Check results against the linked sources, and validate before patient care.</li>
+      </ul>
+      <p><a href="https://github.com/prabirsh/VarShift/blob/main/docs/why-varshift.md">How it compares with other tools</a>, with a dated source for every claim.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>VarShift is open source under the <a href="https://github.com/prabirsh/VarShift/blob/main/LICENSE">MIT licence</a>. The data belongs to <a href="https://github.com/prabirsh/VarShift/blob/main/docs/data-sources.md">its sources</a> and keeps their terms.</p>
+    <p>This page has no scripts and no tracking.</p>
+  </footer>
+</div>
+</body>
+</html>

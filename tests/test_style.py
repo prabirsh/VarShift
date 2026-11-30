@@ -20,6 +20,9 @@ def package_files():
         # A VCF or a results folder in the working copy is usually someone's sample, not part of the package.
         if any(part.endswith("_varshift") for part in parts) or (path.suffix.lower() == ".vcf" and parts != ("demo", "demo.hg19.vcf")):
             continue
+        # The sample report is generated, and carries third-party text such as ClinVar's condition names.
+        if parts[:2] == ("docs", "sample"):
+            continue
         yield path
 
 
