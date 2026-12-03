@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rebuild docs/sample: the report, workbook and TSV anyone can open from the VarShift web page.
 
-Maintainers only. It builds the 12-gene demo data set, annotates demo/variants.txt and writes the
-three files into docs/sample, replacing what is there. Run it after anything changes the report or
+Maintainers only. It builds the 12-gene demo data set, annotates demo/sample-list.txt on hg19 and
+writes the three files into docs/sample, replacing what is there. The list has variants at every
+review priority, so the sample shows all four. Run it after anything changes the report or
 its columns: tests/test_story.py fails until you do.
 
     python tools/build_sample.py
@@ -26,6 +27,7 @@ from varshift.pipeline.demo import build_demo_store  # noqa: E402
 from varshift.store import DataStore  # noqa: E402
 
 SAMPLE = ROOT / "docs" / "sample"
+LIST = ROOT / "demo" / "sample-list.txt"
 NOTICE = "Sample data: 12 genes of public data, not from a patient."
 
 
@@ -38,13 +40,13 @@ def main() -> int:
         store = DataStore(work)
         try:
             context = ReportContext(
-                input_name="variants.txt",
+                input_name=LIST.name,
                 installed=store.installed(),
                 versions=store.versions(),
                 notices=[f"{NOTICE} Made by VarShift {__version__}."],
             )
             folder = ReportFolder(SAMPLE, context, replace=True)
-            counts = annotate_list(Annotator(store), ROOT / "demo" / "variants.txt", folder, None)
+            counts = annotate_list(Annotator(store), LIST, folder, "hg19")
             folder.close()
         finally:
             store.close()

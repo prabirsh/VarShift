@@ -322,7 +322,7 @@ On GitHub, go to **Settings**, then **Code security**, and turn on **Private vul
 | `running scripts is disabled` on Windows | Use the exact command in step 1, with `-ExecutionPolicy Bypass`. It applies to that one run only |
 | `Python was not found` on Windows | That's the Microsoft Store placeholder. Install Python from python.org and tick Add python.exe to PATH, or run `winget install Python.Python.3.12`, then open a new window |
 | `... is a Windows drive seen from WSL` | Run that `setup`, `update` or `add` from PowerShell, with the folder's Windows path. WSL then reads the same folder. `varshift update check` works in WSL |
-| `no VarShift data in ...` | Run `varshift setup`, or add `data=FOLDER` |
+| `no VarShift data in ...` | Run `varshift setup`, or add `data=FOLDER`. To try VarShift first with no download, run `varshift demo`, or `varshift` on its own and choose the demo data |
 | `not enough disk space` | Free up space, or choose another folder with `data=`. In WSL a folder under `/mnt/` works but is slower |
 | `another setup or update is running` | Wait for it. If nothing is running, run the command again: a leftover lock from a stopped run clears itself |
 | `Did you mean: ...` | VarShift couldn't read the description as written, and these are what it probably meant. Run the one you meant. At a terminal, with no `out=` or `format=`, it would have asked |

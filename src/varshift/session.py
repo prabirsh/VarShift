@@ -459,6 +459,9 @@ class Session:
                 shutil.rmtree(work, ignore_errors=True)
                 raise
             self.demo = True
+            # The demo, this menu's examples and varshift examples all use hg19 positions, so start there.
+            # A build given with build= still wins.
+            self.build = self.build or "hg19"
             return store, work
         if self.setup is None or self.setup() != 0:
             self._say("Setup didn't finish. Run it again any time: varshift setup")

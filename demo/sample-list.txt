@@ -1,0 +1,32 @@
+# The list behind the sample report in docs/sample: public example variants at every review priority,
+# so the report shows all four. Rebuild the sample with: python tools/build_sample.py
+# Nothing here comes from a patient.
+
+# High: reported as pathogenic or oncogenic, or with cancer evidence
+BRAF V600E
+KRAS G12D
+EGFR L858R
+NM_000546.6(TP53):c.524G>A
+NM_006218.4(PIK3CA):c.1633G>A
+NM_007294.4(BRCA1):c.5510G>A
+NM_000314.8(PTEN):c.180del
+
+# Medium: conflicting reports, or predicted to disrupt the protein
+NM_007294.4(BRCA1):c.811G>T
+NM_000059.4(BRCA2):c.9728C>T
+NM_000546.6(TP53):c.1078G>A
+NM_006218.4(PIK3CA):c.1145G>A
+NM_033360.4(KRAS):c.261del
+
+# Review: changes the protein, or of uncertain significance
+NM_007294.4(BRCA1):c.670G>A
+NM_000314.8(PTEN):c.847C>T
+NM_000314.8(PTEN):c.428G>A
+NM_000546.6(TP53):c.*626C>T
+
+# Low: no protein change, reported benign, or common
+NM_004333.6(BRAF):c.1332G>A
+NM_004333.6(BRAF):c.1347T>C
+NM_000546.6(TP53):c.885T>C
+NM_000059.4(BRCA2):c.317-1215A>T
+NM_004985.5(KRAS):c.-160A>G

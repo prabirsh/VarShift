@@ -22,7 +22,9 @@ That last line is worked out, not written in: the demo annotates all three names
 - [`variants.txt`](variants.txt): p., c., g. and rs inputs.
 - [`demo.hg19.vcf`](demo.hg19.vcf): a VCF. It includes a two-allele line, a wrong REF and a symbolic allele on purpose, to show how each is handled.
 
-Results go to `demo_output/`, in one folder for each input, each holding `report.html`, `results.xlsx` and `results.tsv`. **Open `demo_output/variants/report.html` in a browser first.**
+Results go to `demo_output/`, in one folder for each input, each holding `report.html`, `results.xlsx` and `results.tsv`. **Open `demo_output/variants/report.html` in a browser first.** The demo's last line gives the command that opens the folder on your system, such as `explorer.exe demo_output` in WSL.
+
+[`sample-list.txt`](sample-list.txt) is the list behind the [sample report](../docs/sample/report.html) on VarShift's web page: public example variants at every review priority, so that report shows High, Medium, Review and Low. `python tools/build_sample.py` rebuilds it.
 
 ## What is in `sources/`
 

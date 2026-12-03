@@ -30,6 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A sample report, workbook and TSV in `docs/sample/`, from the 12-gene demo data, for the web page: anyone can open them before installing anything. They say they are sample data, not from a patient. `python tools/build_sample.py` rebuilds them, and a test fails when they were made by an older VarShift or their columns differ from today's. `.gitignore` lets this one folder of results be committed.
 - A one-page site in `docs/index.html` for GitHub Pages, with `docs/.nojekyll` so the files are served as they are: the headline, one variant written three ways with the change itself highlighted, who VarShift helps, the real opening of `varshift demo`, what it doesn't do, and links to the sample report and the repository. It is one file with no scripts, no outside fonts and no tracking, in light and dark, readable at phone width. A test checks that it loads nothing from the internet, carries the headline and links a sample that exists.
 - The README opens with the same headline, a new picture of one variant written three ways becoming one answer, a line each for people who run pipelines, review patients' variants, or are learning or on a budget, and links to the sample report and the quick start. Its problem table is now in order of how often each problem comes up and how much it hurts, each reason with a dated source. The old "many websites" picture is retired.
+- With no data set up, the error now says how to try VarShift first with no download (`varshift demo`), as well as how to set it up.
+- `varshift demo` ends with the command that opens its folder on your system: `explorer.exe demo_output` in WSL, `explorer demo_output` on Windows, `open` on a Mac and `xdg-open` on Linux.
+- The sample report is built from a new list, `demo/sample-list.txt`, with variants at every review priority, so it shows High, Medium, Review and Low instead of only High. A test keeps all four there.
 
 ### Changed
 
@@ -43,6 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- With the demo data, the guided start answered on hg38 first, while `varshift demo`, its own menu and `varshift examples` use hg19 positions, so typing the menu's own example `chr7-140453136-A-T` failed with "a genomic position needs a build". The demo data now starts on hg19, unless you give `build=`.
 - `varshift config` showed the saved data folder, or the default when none was saved, even when `VARSHIFT_DATA` named another folder, which is the one every command uses. In WSL, with `VARSHIFT_DATA` set in `~/.bashrc`, it named `~/varshift-data`, a folder that didn't exist. It now shows the folder in use, says when `VARSHIFT_DATA` or the default chose it, and names a saved folder that `VARSHIFT_DATA` overrides. A `VARSHIFT_DATA` or `data=` that can't be used, such as a Windows path in WSL, is now reported before any setting is saved. The help for `data=` names `VARSHIFT_DATA` too.
 - On hg19 without hg38, a mitochondrial name such as `NC_012920.1:m.3243A>G` was refused as "not covered by the installed hg19 reference". The rCRS sequence it needs comes with the hg38 reference, and the error now says so, with the command to add it.
 - Writing a workbook kept every link of every row in memory, though only the first 65,000 per sheet can be clickable. A large VCF has twenty per row, so this could reach gigabytes. Links past the limit are now plain text and aren't kept.

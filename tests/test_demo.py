@@ -8,7 +8,9 @@ from pathlib import Path
 
 from tests.test_integration import WithData
 from varshift.answer import decide
-from varshift.pipeline.demo import THREE_NAMES, moment_lines, run_demo
+from varshift.errors import DataError
+from varshift.pipeline.demo import THREE_NAMES, moment_lines, open_hint, run_demo
+from varshift.store import DataStore
 
 
 def placed(hg19, hg38=None):
@@ -67,6 +69,37 @@ class TheDemo(unittest.TestCase):
         self.assertNotIn("One result on the screen", text)
         self.assertRegex(text, r"\n  Data +ClinVar [^\n]*\(demo data\)\n")
         self.assertLess(text.index("BRAF V600E  ->"), text.index("Known variants"))
+        self.assertIn("Demo finished. To open the folder: ", text)
+
+
+class NoDataYet(unittest.TestCase):
+    def test_the_message_offers_the_demo_as_well_as_setup(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with self.assertRaises(DataError) as caught:
+            DataStore(Path(folder.name))
+        message = str(caught.exception)
+        self.assertIn("varshift setup", message)
+        self.assertIn("varshift demo", message, "a newcomer can try it before an hour of downloading")
+
+
+class OpeningTheFiles(unittest.TestCase):
+    def test_each_system_gets_its_own_command(self):
+        folder = Path("demo_output")
+        self.assertEqual(open_hint(folder, "windows"), "explorer demo_output")
+        self.assertEqual(open_hint(folder, "wsl"), "explorer.exe demo_output")
+        self.assertEqual(open_hint(folder, "mac"), "open demo_output")
+        self.assertEqual(open_hint(folder, "linux"), "xdg-open demo_output")
+
+    def test_a_folder_under_this_one_is_named_from_here(self):
+        self.assertEqual(open_hint(Path.cwd() / "demo_output", "linux"), "xdg-open demo_output")
+
+    def test_spaces_are_quoted(self):
+        self.assertEqual(open_hint(Path("my results"), "windows"), 'explorer "my results"')
+
+    def test_wsl_gives_explorer_a_windows_path_for_a_folder_elsewhere(self):
+        elsewhere = Path("/") / "elsewhere" / "demo_output"
+        self.assertEqual(open_hint(elsewhere, "wsl"), "explorer.exe \"$(wslpath -w '/elsewhere/demo_output')\"")
 
 
 if __name__ == "__main__":

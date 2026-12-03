@@ -1,5 +1,6 @@
 """The story people meet first: the words, the picture, the pages. These tests keep them honest."""
 
+import json
 import re
 import unittest
 import xml.etree.ElementTree as ElementTree
@@ -149,6 +150,12 @@ class Sample(WithData):
         text = (SAMPLE / "report.html").read_text(encoding="utf-8")
         self.assertIn(f'"tool":"VarShift {__version__}"', text, REBUILD)
         self.assertIn(SAMPLE_NOTICE, text)
+
+    def test_it_shows_every_review_priority(self):
+        text = (SAMPLE / "report.html").read_text(encoding="utf-8")
+        levels = json.loads(re.search(r'"levels":(\{[^}]*\})', text).group(1))
+        self.assertEqual(sorted(levels), ["1", "2", "3", "4"], f"High, Medium, Review and Low should all appear: {levels}")
+        self.assertTrue(all(count > 0 for count in levels.values()), levels)
 
     def test_its_columns_are_todays(self):
         with open(SAMPLE / "results.tsv", encoding="utf-8", newline="") as handle:

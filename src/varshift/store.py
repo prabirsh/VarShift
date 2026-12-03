@@ -114,7 +114,10 @@ class DataStore:
         self.data_dir = Path(data_dir).expanduser()
         path = self.data_dir / MANIFEST
         if not path.is_file():
-            raise DataError(f"no VarShift data in {self.data_dir}; run: varshift setup data={self.data_dir}")
+            raise DataError(
+                f"no VarShift data in {self.data_dir}; to set it up: varshift setup data={self.data_dir}. "
+                "To try VarShift first, with no download: varshift demo"
+            )
         with open(path, encoding="utf-8") as handle:
             self.manifest = json.load(handle)
         if self.manifest.get("schema") != SCHEMA_VERSION:

@@ -21,9 +21,9 @@ class SessionTest(WithData):
         self.addCleanup(folder.cleanup)
         self.cwd = Path(folder.name)
 
-    def run_session(self, *answers, pasted=(), opener=None, **options):
+    def run_session(self, *answers, pasted=(), opener=None, build="hg19", **options):
         self.term = ScriptedTerminal(answers=list(answers), pasted=pasted)
-        self.session = Session(opener or (lambda: DataStore(self.data)), self.term, self.cwd, build="hg19", **options)
+        self.session = Session(opener or (lambda: DataStore(self.data)), self.term, self.cwd, build=build, **options)
         self.code = self.session.run()
         return self.term.output
 
@@ -229,6 +229,22 @@ class NoData(SessionTest):
         with zipfile.ZipFile(self.cwd / "varshift-session-2026-11-08-1000.xlsx") as archive:
             texts = "".join(archive.read(name).decode() for name in archive.namelist() if name.endswith(".xml"))
         self.assertIn(DEMO_NOTICE, texts)
+
+    def test_the_demo_data_starts_on_hg19_like_the_demo_and_its_examples(self):
+        def no_data():
+            raise DataError("no VarShift data here")
+
+        # The demo, the menu and varshift examples all use hg19 positions, so a position typed here works too.
+        out = self.run_session("1", "BRAF V600E", "chr7-140453136-A-T", "", "n", opener=no_data, build=None)
+        self.assertIn("BRAF V600E  ->  chr7-140453136-A-T (hg19), chr7-140753336-A-T (hg38)", out)
+        self.assertIn("chr7-140453136-A-T  ->  chr7-140453136-A-T (hg19)", out)
+
+    def test_a_build_you_chose_still_wins_with_the_demo_data(self):
+        def no_data():
+            raise DataError("no VarShift data here")
+
+        out = self.run_session("1", "BRAF V600E", "", "n", opener=no_data, build="hg38")
+        self.assertIn("BRAF V600E  ->  chr7-140753336-A-T (hg38)", out)
 
     def test_setting_up_runs_setup_then_opens_the_data(self):
         opened = []

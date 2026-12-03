@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -202,8 +204,39 @@ def run_demo(demo_dir_text: str | None, out: Path, force: bool = False) -> int:
             store.close()
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"\nDemo finished. Open {out} to see the files.")
+    print(f"\nDemo finished. To open the folder: {open_hint(out)}")
     return 1 if failed else 0
+
+
+def open_hint(folder: Path, platform: str | None = None) -> str:
+    """The command that opens a folder in this system's file manager, so the demo can say how, not only where."""
+    platform = platform or _platform()
+    try:
+        relative = Path(os.path.relpath(folder))
+        shown = folder if relative.parts[:1] == ("..",) else relative
+    except ValueError:  # another drive on Windows
+        shown = folder
+    if platform == "wsl" and shown.anchor:
+        # explorer.exe needs a Windows path for a folder it can't reach from where we are.
+        return f"explorer.exe \"$(wslpath -w '{shown.as_posix()}')\""
+    text = str(shown) if platform == "windows" else shown.as_posix()
+    if " " in text:
+        text = f'"{text}"'
+    command = {"windows": "explorer", "wsl": "explorer.exe", "mac": "open"}.get(platform, "xdg-open")
+    return f"{command} {text}"
+
+
+def _platform() -> str:
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "mac"
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return "wsl"
+    try:
+        return "wsl" if "microsoft" in Path("/proc/sys/kernel/osrelease").read_text(encoding="utf-8").lower() else "linux"
+    except OSError:
+        return "linux"
 
 
 
