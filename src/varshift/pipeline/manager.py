@@ -25,7 +25,7 @@ from .. import __version__
 from ..builds import BUILDS, primary_contigs
 from ..errors import DataError, SetupError
 from ..genome import Genome, open_build_genome
-from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore
+from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
 from . import advanced_builders, builders
 from .fetch import CHUNK, Fetcher, duration_label, md5_from_list
@@ -172,7 +172,8 @@ class DataManager:
             order.extend(["liftover.hg19_hg38", "liftover.hg38_hg19"])
         return order
 
-    def _artifact_paths(self, name: str) -> list[Path]:
+    def _artifact_paths(self, name: str, entry: dict | None = None) -> list[Path]:
+        """The files of an artifact. Given its manifest entry, a database is the file the entry names."""
         kind = self.catalog["artifacts"][name]["kind"]
         if kind == "genome":
             build = self.catalog["artifacts"][name]["build"]
@@ -180,7 +181,7 @@ class DataManager:
             return [fasta, Path(str(fasta) + ".fai")]
         if kind == "phylop":
             return [self.data_dir / SCORE_DIR / f"{name}.bw"]
-        return [self.data_dir / DB_DIR / f"{name}.sqlite"]
+        return [db_path(self.data_dir, name, entry)]
 
     def _source_url(self, source_id: str, chrom: str = "") -> str:
         source = self.catalog["sources"][source_id]
@@ -353,7 +354,8 @@ class DataManager:
     def _regions(self, build: str, options: dict, pad: int):
         if options.get("scope") == "all":
             return None
-        return advanced_builders.CodingRegions(self.data_dir / DB_DIR / f"transcripts.{build}.sqlite", pad)
+        name = f"transcripts.{build}"
+        return advanced_builders.CodingRegions(db_path(self.data_dir, name, self.load_manifest()["files"].get(name)), pad)
 
     def _read_stream(self, source_id: str, metas: dict, step) -> dict:
         """Read a very large file straight off the network, without saving it."""
@@ -437,7 +439,7 @@ class DataManager:
             began = time.monotonic()
             done = []
             for number, name in enumerate(plan, 1):
-                if name in manifest["files"] and not force and all(p.exists() for p in self._artifact_paths(name)):
+                if name in manifest["files"] and not force and all(p.exists() for p in self._artifact_paths(name, manifest["files"][name])):
                     log.info("[%d/%d] %s is already installed", number, len(plan), name)
                     continue
                 log.info("[%d/%d] %s", number, len(plan), name)
@@ -498,7 +500,7 @@ class DataManager:
             gone = []
             for artifact in list(manifest.get("files", {})):
                 if artifact == database.name or artifact.startswith(f"{database.name}."):
-                    for target in self._artifact_paths(artifact):
+                    for target in self._artifact_paths(artifact, manifest["files"][artifact]):
                         target.unlink(missing_ok=True)
                     del manifest["files"][artifact]
                     gone.append(artifact)
@@ -683,7 +685,7 @@ class DataManager:
         results = []
         manifest = self.load_manifest()
         for name, entry in sorted(manifest["files"].items()):
-            for target in self._artifact_paths(name):
+            for target in self._artifact_paths(name, entry):
                 recorded = entry.get("files", {}).get(target.name, {})
                 if not target.is_file():
                     results.append((target.name, False, "missing"))

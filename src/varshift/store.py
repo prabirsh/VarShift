@@ -7,6 +7,7 @@ user text, and SQLite's extension loading and schema triggers stay off.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from functools import lru_cache
 from pathlib import Path
@@ -21,6 +22,22 @@ DB_DIR = "db"
 GENOME_DIR = "genome"
 SCORE_DIR = "scores"
 SCHEMA_VERSION = 1
+
+
+_DB_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.sqlite")
+
+
+def db_path(data_dir: Path, name: str, entry: dict | None = None) -> Path:
+    """The database file in use: the one its manifest entry names, else the fixed name older folders use.
+
+    A rebuilt database arrives under a new name, so a run that already has the old file open keeps it.
+    """
+    named = (entry or {}).get("file")
+    if named is None:
+        return Path(data_dir) / DB_DIR / f"{name}.sqlite"
+    if not isinstance(named, str) or not _DB_FILE_NAME.fullmatch(named):
+        raise DataError(f"the manifest in {data_dir} names {named!r} as the {name} file, which isn't a database file name; run: varshift setup rebuild")
+    return Path(data_dir) / DB_DIR / named
 
 
 def ucsc_bin(start: int, end: int) -> int:
@@ -148,7 +165,7 @@ class DataStore:
 
     def _db(self, name: str) -> sqlite3.Connection | None:
         if name not in self._connections:
-            path = self._overrides.get(name) or self.data_dir / DB_DIR / f"{name}.sqlite"
+            path = self._overrides.get(name) or db_path(self.data_dir, name, self.manifest.get("files", {}).get(name))
             self._connections[name] = open_readonly(path) if Path(path).is_file() else None
             if self.sql_log is not None and self._connections[name] is not None:
                 # Used by "varshift explain" to show which query ran against which file.

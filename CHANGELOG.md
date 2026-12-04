@@ -43,6 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Long downloads now print how far they have got, their speed and the time left, and long builds say once a minute that they are still going.
 - A running setup remembers its data folder, so running it again after an interruption offers the same one.
 - The next steps that `install.sh` and `install.ps1` print at the end now name the guided start, `varshift` on its own, and `varshift examples`.
+- Each database's manifest entry can name the file in use, in a new `file` field, and annotation, `doctor`, `doctor verify`, `remove` and `add scope=coding` all open that file. Without the field, as in every data folder so far, the fixed names such as `db/clinvar.hg19.sqlite` are used as before. This is the first step towards updates that arrive beside the old data, so a running annotation is never interrupted. A `file` value that isn't a plain database file name in the `db` folder is refused.
 
 ### Fixed
 

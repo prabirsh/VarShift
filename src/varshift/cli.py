@@ -639,8 +639,8 @@ def _doctor(values: Values) -> int:
     manager = DataManager(data_dir)
     manifest = manager.load_manifest()
     print(f"{'ok':8} Installed builds: {', '.join(manifest.get('builds', []))}")
-    for name in sorted(manifest.get("files", {})):
-        for target in manager._artifact_paths(name):
+    for name, entry in sorted(manifest.get("files", {}).items()):
+        for target in manager._artifact_paths(name, entry):
             if not target.is_file():
                 print(f"PROBLEM  {target} is missing")
                 problems += 1
