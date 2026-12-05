@@ -274,10 +274,11 @@ A notice appears by itself when a newer version of a database exists, and it doe
 ```bash
 varshift update check
 varshift update
+varshift changes
 varshift rollback
 ```
 
-To automate it, see [updates.md](updates.md).
+`varshift changes` shows what each update changed, such as how many ClinVar variants were reclassified, and where the list of them is. To automate updates, see [updates.md](updates.md).
 
 ## 8. Measure accuracy on your own data
 

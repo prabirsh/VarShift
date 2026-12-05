@@ -10,9 +10,11 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -25,10 +27,10 @@ from .. import __version__
 from ..builds import BUILDS, primary_contigs
 from ..errors import DataError, SetupError
 from ..genome import Genome, open_build_genome
-from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path
+from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
-from . import advanced_builders, builders
-from .fetch import CHUNK, Fetcher, duration_label, md5_from_list
+from . import advanced_builders, builders, changes
+from .fetch import CHUNK, Fetcher, RemoteInfo, duration_label, md5_from_list
 
 log = logging.getLogger("varshift.data")
 
@@ -38,7 +40,16 @@ DOWNLOAD_DIR = "downloads"
 STAGING_DIR = "staging"
 REPORT_DIR = "reports"
 STILL_GOING_EVERY = 60
+# Data folders updated by earlier versions kept the old files in snapshots/; they can still go back to them.
 KEEP_SNAPSHOTS = 2
+# Installed once and never updated, so they keep their fixed names. Everything else gets a new name per build.
+FIXED_KINDS = ("genome", "liftover")
+# Earlier versions of each database kept for rollback, and updates remembered for undoing.
+KEEP_HISTORY = 2
+KEEP_RUNS = 2
+# Windows won't replace the manifest at the moment another process reads it, so a save tries again.
+SAVE_TRIES = 5
+SAVE_WAIT = 0.2
 # A new database may not shrink past this share of the one it replaces.
 SHRINK_LIMIT = 0.9
 _GATE_METRIC = {
@@ -77,6 +88,18 @@ class UpdateItem:
     error: str = ""
     action: str = "none"
     detail: str = ""
+    # For a database with something new: every file its rebuild downloads, by source (None when the
+    # server doesn't say), and how long its last build took, not counting the download.
+    sizes: dict = field(default_factory=dict)
+    build_seconds: float | None = None
+    # A build prepared earlier is of the release the server has now, so approving it is just a switch.
+    ready: bool = False
+
+
+def download_total(items: list[UpdateItem]) -> tuple[int, bool]:
+    """Bytes these updates download, a file two of them share counted once, and whether every size is known."""
+    sizes = {source: size for item in items for source, size in item.sizes.items()}
+    return sum(size for size in sizes.values() if size), all(sizes.values())
 
 
 class _Lock:
@@ -150,7 +173,15 @@ class DataManager:
         with open(temp, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(manifest, handle, indent=2, sort_keys=True)
             handle.write("\n")
-        os.replace(temp, self.manifest_path)
+        # Replacing the manifest whole is the switch: a reader sees all of the old one or all of the new.
+        for attempt in range(1, SAVE_TRIES + 1):
+            try:
+                os.replace(temp, self.manifest_path)
+                return
+            except PermissionError:
+                if attempt == SAVE_TRIES:
+                    raise
+                time.sleep(SAVE_WAIT)
 
     def _prepare_folders(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -158,7 +189,7 @@ class DataManager:
             self.data_dir.chmod(0o700)
         except OSError:
             pass
-        for name in (DB_DIR, GENOME_DIR, SCORE_DIR, SNAPSHOT_DIR, DOWNLOAD_DIR, STAGING_DIR, REPORT_DIR):
+        for name in (DB_DIR, GENOME_DIR, SCORE_DIR, DOWNLOAD_DIR, STAGING_DIR, REPORT_DIR):
             (self.data_dir / name).mkdir(exist_ok=True)
 
     # planning
@@ -180,8 +211,19 @@ class DataManager:
             fasta = self.data_dir / GENOME_DIR / f"{build}.fa"
             return [fasta, Path(str(fasta) + ".fai")]
         if kind == "phylop":
-            return [self.data_dir / SCORE_DIR / f"{name}.bw"]
+            return [named_file(self.data_dir, SCORE_DIR, f"{name}.bw", entry)]
         return [db_path(self.data_dir, name, entry)]
+
+    def _versioned_path(self, name: str, version: str) -> Path:
+        """Where a new build of a database goes: beside the current file, under a name with its version."""
+        fixed = self._artifact_paths(name)[0]
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", version).strip(".-") or "new"
+        stem = f"{name}.{safe}"
+        path, number = fixed.with_name(f"{stem}{fixed.suffix}"), 1
+        while path.exists():
+            number += 1
+            path = fixed.with_name(f"{stem}-{number}{fixed.suffix}")
+        return path
 
     def _source_url(self, source_id: str, chrom: str = "") -> str:
         source = self.catalog["sources"][source_id]
@@ -238,14 +280,17 @@ class DataManager:
             paths[source_id], metas[source_id] = self._download(source_id)
 
         log.info("  building %s", name)
+        building = time.time()
         with _still_going(f"building {name}"):
             files, stats = self._build_files(name, paths, metas, options)
+        finished = time.time()
         return {
             "name": name,
             "files": files,
             "stats": stats,
             "metas": metas,
-            "seconds": round(time.time() - started, 1),
+            "seconds": round(finished - started, 1),
+            "build_seconds": round(finished - building, 1),
         }
 
     def _build_files(self, name: str, paths: dict, metas: dict, options: dict) -> tuple[list[Path], dict]:
@@ -401,31 +446,60 @@ class DataManager:
             "source": {"version": version, "name": source_name},
             "sources": built["metas"],
             "stats": built["stats"],
-            "build_seconds": built["seconds"],
+            # The download isn't counted: it depends on the connection, so it can't predict the next one.
+            "build_seconds": built.get("build_seconds", built["seconds"]),
         }
 
-    def _publish(self, manifest: dict, built: dict, snapshot: Path | None) -> None:
+    def _publish(self, manifest: dict, built: dict, run: str | None = None) -> None:
+        """Put a new build in place, then switch to it."""
+        self._switch(manifest, built["name"], self._place(built), run)
+
+    def _place(self, built: dict) -> dict:
+        """Move a checked build out of staging, and return its manifest entry. Nothing uses it yet.
+
+        A database gets a new file name, so nothing in use is moved or overwritten.
+        """
         name = built["name"]
-        targets = self._artifact_paths(name)
-        if snapshot is not None:
-            old_entry = manifest["files"].get(name)
-            if old_entry is not None:
-                snapshot.mkdir(parents=True, exist_ok=True)
-                for target in targets:
-                    if target.exists():
-                        shutil.move(str(target), str(snapshot / target.name))
-                record_path = snapshot / "entries.json"
-                record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else {}
-                record[name] = old_entry
-                record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        entry = self._entry(built)
+        if self.catalog["artifacts"][name]["kind"] in FIXED_KINDS:
+            targets = self._artifact_paths(name)
+        else:
+            targets = [self._versioned_path(name, entry["source"]["version"])]
+            entry["file"] = targets[0].name
         for source, target in zip(built["files"], targets):
             os.replace(source, target)
             if os.name != "nt":
-                target.chmod(0o444 if target.suffix == ".sqlite" else 0o644)
-        entry = self._entry(built)
+                target.chmod(0o444 if target.suffix in (".sqlite", ".bw") else 0o644)
         entry["files"] = {t.name: {"size": t.stat().st_size, "sha256": _sha256(t)} for t in targets}
-        manifest["files"][name] = entry
-        self._save_manifest(manifest)
+        return entry
+
+    def _switch(self, manifest: dict, name: str, entry: dict, run: str | None = None) -> None:
+        """Switch to a placed build by saving the manifest; a running annotation keeps its old file.
+
+        The entry it replaces goes into the entry's history for rollback, and a build prepared for
+        the same database is no longer needed. `run` names the update this is part of.
+        """
+        versioned = "file" in entry
+        previous = manifest["files"].get(name)
+        if versioned and previous is not None:
+            earlier = {key: value for key, value in previous.items() if key != "history"}
+            entry = {**entry, "history": [earlier, *previous.get("history", [])][:KEEP_HISTORY]}
+        updated = {**manifest, "files": {**manifest["files"], name: entry}}
+        if name in manifest.get("prepared", {}):
+            updated["prepared"] = {other: ready for other, ready in manifest["prepared"].items() if other != name}
+        if run is not None and versioned:
+            runs = [dict(r) for r in manifest.get("updates", [])]
+            if not runs or runs[-1]["stamp"] != run:
+                runs.append({"stamp": run, "artifacts": []})
+            runs[-1]["artifacts"].append(name)
+            updated["updates"] = runs[-KEEP_RUNS:]
+        self._commit(manifest, updated)
+
+    def _commit(self, manifest: dict, updated: dict) -> None:
+        self._save_manifest(updated)
+        # Only now, with the change saved, does the caller's copy change.
+        manifest.clear()
+        manifest.update(updated)
 
     # setup
     def setup(self, builds: list[str], options: dict | None = None, force: bool = False) -> list[dict]:
@@ -444,7 +518,7 @@ class DataManager:
                     continue
                 log.info("[%d/%d] %s", number, len(plan), name)
                 built = self._build(name, options)
-                self._publish(manifest, built, None)
+                self._publish(manifest, built)
                 log.info("  finished %s in %s", name, duration_label(built["seconds"]))
                 done.append({"artifact": name, "stats": built["stats"], "seconds": built["seconds"]})
                 self._cleanup_downloads(plan[number:])
@@ -485,7 +559,7 @@ class DataManager:
                 built = self._build(artifact, options)
                 if database.access == OWN_FILE:
                     built["metas"] = {"own_file": {"name": Path(options["file"]).name, "license": database.license}}
-                self._publish(manifest, built, None)
+                self._publish(manifest, built)
                 done.append({"artifact": artifact, "stats": built["stats"], "seconds": built["seconds"]})
             self._cleanup_downloads([])
             self._write_report("add", {"database": database.name, "installed": done})
@@ -507,6 +581,7 @@ class DataManager:
             if not gone:
                 raise SetupError(f"{database.title} is not installed")
             self._save_manifest(manifest)
+            self._sweep(manifest)
             return gone
 
     # update
@@ -516,11 +591,13 @@ class DataManager:
         if not manifest["files"]:
             raise DataError(f"nothing is installed in {self.data_dir}; run: varshift setup")
         items = []
+        heard: dict[str, RemoteInfo | None] = {}
         for name, entry in sorted(manifest["files"].items()):
             artifact = self.catalog["artifacts"].get(name)
             if artifact is None or artifact["policy"] == "own_file":
                 continue
             item = UpdateItem(name, artifact["policy"])
+            checked: dict[str, tuple[str, RemoteInfo]] = {}
             for source_id in artifact["sources"]:
                 stored = entry.get("sources", {}).get(source_id)
                 if stored is None or self.catalog["sources"][source_id].get("url_template"):
@@ -531,29 +608,58 @@ class DataManager:
                 except SetupError as exc:
                     item.error = str(exc)
                     break
-                same_file = url == stored.get("url")
-                same_content = (remote.etag, remote.last_modified) == (stored.get("etag"), stored.get("last_modified"))
-                # A server that makes the file for each request, as ClinGen does, sends no ETag and a date of now.
-                dated = bool(remote.last_modified) and not _just_now(remote.last_modified)
-                if not (remote.etag or dated):
-                    # No version headers, so a small file like this is just read again after a while.
-                    same_content = not _older_than(entry.get("built_at", ""), RECHECK_DAYS)
-                if not (same_file and same_content):
+                heard[source_id] = remote
+                checked[source_id] = (url, remote)
+                if _source_changed(entry, source_id, url, remote):
                     item.changed.append(source_id)
+            prepared = manifest.get("prepared", {}).get(name)
+            if prepared is not None and item.changed and not item.error:
+                item.ready = not any(_source_changed(prepared, source_id, url, remote) for source_id, (url, remote) in checked.items())
+            if item.changed and not item.error:
+                # A rebuild downloads every file the database is made from, not only the one that changed.
+                for source_id in artifact["sources"]:
+                    if source_id not in heard:
+                        heard[source_id] = self._head_quietly(source_id)
+                    item.sizes[source_id] = heard[source_id].size if heard[source_id] else None
+                item.build_seconds = entry.get("build_seconds")
             items.append(item)
         return items
 
-    def update(self, approve: list[str] | None = None, check_only: bool = False, options: dict | None = None) -> list[UpdateItem]:
-        """Apply new source versions. Automatic sources go ahead; the rest wait for approval."""
+    def _head_quietly(self, source_id: str) -> RemoteInfo | None:
+        """The server's headers for a file, or None when they can't be had: only a size depends on them."""
+        if self.catalog["sources"][source_id].get("url_template"):
+            return None
+        try:
+            return self.fetcher.head(self._source_url(source_id))
+        except SetupError:
+            return None
+
+    def update(
+        self,
+        approve: list[str] | None = None,
+        check_only: bool = False,
+        options: dict | None = None,
+        confirm: Callable[[list[UpdateItem]], bool] | None = None,
+        prepare: bool = False,
+    ) -> list[UpdateItem]:
+        """Apply new source versions. Automatic sources go ahead; the rest wait for approval.
+
+        `prepare` also builds and checks what waits for approval, and keeps it ready without
+        switching to it, so approving it later takes seconds. A build prepared for a release the
+        server no longer has is dropped; approving one prepares the newer release, never switches.
+
+        `confirm`, when given, sees what is about to be downloaded, with its sizes and build times,
+        before anything is. If it says no, nothing is downloaded or built.
+        """
         approve = approve or []
         options = options or {}
         self._prepare_folders()
         with _Lock(self.data_dir / ".lock"):
             items = self.check_updates()
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             manifest = self.load_manifest()
-            snapshot = self.data_dir / SNAPSHOT_DIR / stamp
+            run = _run_stamp(manifest)
             order = {"genome": 0, "liftover": 1, "transcripts": 2, "clinvar": 3}
+            work: list[tuple[str, UpdateItem]] = []
             for item in sorted(items, key=lambda i: order.get(self.catalog["artifacts"][i.artifact]["kind"], 9)):
                 if item.error:
                     item.action = "error"
@@ -563,34 +669,70 @@ class DataManager:
                     item.detail = "up to date"
                     continue
                 approved = "all" in approve or item.artifact in approve or item.artifact.split(".")[0] in approve
-                if item.policy == "once" and not approved:
+                stale = item.artifact in manifest.get("prepared", {}) and not item.ready
+                if item.ready and approved and not check_only:
+                    work.append(("switch", item))
+                elif item.ready:
+                    item.action = "prepared"
+                    item.detail = f"built and checked; to switch to it: varshift update approve={item.artifact}"
+                elif item.policy == "once" and not approved:
                     item.action = "skipped"
                     item.detail = "this source is not expected to change; approve it to rebuild"
-                    continue
-                if item.policy in ("approval", "optional") and not approved:
+                elif item.policy in ("approval", "optional") and approved and stale and not check_only:
+                    # What was approved is a build of an older release, and what changed may differ: prepare the newer one.
+                    work.append(("prepare again", item))
+                elif item.policy in ("approval", "optional") and not approved and prepare and not check_only:
+                    work.append(("prepare", item))
+                elif item.policy in ("approval", "optional") and not approved:
                     item.action = "needs_approval"
                     item.detail = f"can change results; to apply: varshift update approve={item.artifact}"
-                    continue
-                if check_only:
+                elif check_only:
                     item.action = "available"
                     item.detail = "to apply: varshift update"
-                    continue
-                self._apply_update(manifest, item, snapshot, options)
+                else:
+                    work.append(("build", item))
+            if not check_only:
+                self._drop_prepared(manifest, [item.artifact for item in items if not item.ready and not item.error])
+            downloads = [item for how, item in work if how != "switch"]
+            if downloads and confirm is not None and not confirm(downloads):
+                for item in downloads:
+                    item.action = "available"
+                    item.detail = "not applied, as you chose; to apply: varshift update" + ("" if item.policy == "auto" else f" approve={item.artifact}")
+                work = [(how, item) for how, item in work if how == "switch"]
+            for how, item in work:
+                if how == "switch":
+                    self._switch_prepared(manifest, item, run)
+                else:
+                    self._apply_update(manifest, item, run, options, prepare=how != "build", newer=how == "prepare again")
             self._cleanup_downloads([])
             self._prune_snapshots()
-            self._write_report("update", {"items": [vars(i) for i in items]})
+            self._sweep(manifest)
+            self._write_report("update", {"run": run, "items": [vars(i) for i in items]})
             return items
 
-    def _apply_update(self, manifest: dict, item: UpdateItem, snapshot: Path, options: dict) -> None:
+    def _apply_update(self, manifest: dict, item: UpdateItem, run: str, options: dict, prepare: bool = False, newer: bool = False) -> None:
+        """Build and check a new version, then switch to it, or with `prepare` keep it ready instead.
+
+        `newer` says the build approved was of an older release, so this one is prepared in its place.
+        """
         name = item.artifact
-        log.info("updating %s (new: %s)", name, ", ".join(item.changed))
+        log.info("%s %s (new: %s)", "preparing" if prepare else "updating", name, ", ".join(item.changed))
         try:
             built = self._build(name, options)
             self._quality_gate(name, manifest["files"].get(name, {}), built)
             self._self_test_new(name, built)
-            self._publish(manifest, built, snapshot)
-            item.action = "updated"
-            item.detail = f"now version {manifest['files'][name]['source']['version']}"
+            entry = self._place(built)
+            self._note_changes(manifest, name, entry)
+            if prepare:
+                self._commit(manifest, {**manifest, "prepared": {**manifest.get("prepared", {}), name: {**entry, "prepared_at": utc_now()}}})
+                item.action = "prepared"
+                item.detail = f"version {entry['source']['version']} built and checked; to switch to it: varshift update approve={name}"
+                if newer:
+                    item.detail = f"a newer release came out after the last one was prepared, so it was prepared instead: {item.detail}"
+            else:
+                self._switch(manifest, name, entry, run)
+                item.action = "updated"
+                item.detail = f"now version {entry['source']['version']}"
             log.info("  %s %s", name, item.detail)
         except Exception as exc:  # noqa: BLE001 - any failure must leave the current data in place
             item.action = "failed"
@@ -598,6 +740,46 @@ class DataManager:
             log.error("  %s %s", name, item.detail)
             for path in (self.data_dir / STAGING_DIR).iterdir():
                 path.unlink(missing_ok=True)
+
+    def _note_changes(self, manifest: dict, name: str, entry: dict) -> None:
+        """Save what a placed build changes, compared with the one in use, and name the summary in its entry.
+
+        Both files are on disk, side by side, so nothing is downloaded. What changed is extra: if
+        it can't be worked out, the update carries on without it.
+        """
+        current = manifest["files"].get(name)
+        if not current or "file" not in entry:
+            return
+        try:
+            old, new = self._artifact_paths(name, current)[0], self._artifact_paths(name, entry)[0]
+            if old.suffix != ".sqlite" or not old.is_file():
+                return
+            versions = (current.get("source", {}).get("version", ""), entry["source"]["version"])
+            summary = changes.compare(name, old, new, self.data_dir / REPORT_DIR, datetime.now().strftime("%Y-%m-%d"), versions)
+        except Exception as exc:  # noqa: BLE001 - the new build passed its checks; only the summary is missing
+            log.warning("  could not work out what changed in %s: %s", name, exc)
+            return
+        entry["changes"] = summary["saved_as"]
+
+    def _switch_prepared(self, manifest: dict, item: UpdateItem, run: str) -> None:
+        """Switch to a build prepared earlier; it was built and checked then, so this takes seconds."""
+        name = item.artifact
+        ready = {key: value for key, value in manifest["prepared"][name].items() if key != "prepared_at"}
+        missing = [p.name for p in self._artifact_paths(name, ready) if not p.is_file()]
+        if missing:
+            item.action = "failed"
+            item.detail = f"kept the current data: the prepared file {missing[0]} is missing; it will be prepared again"
+            self._drop_prepared(manifest, [name])
+            return
+        self._switch(manifest, name, ready, run)
+        item.action = "updated"
+        item.detail = f"now version {ready['source']['version']}, the build prepared on {manifest['files'][name].get('built_at', '')[:10]}"
+
+    def _drop_prepared(self, manifest: dict, names: list[str]) -> None:
+        """Forget prepared builds no longer wanted; the clean-up then deletes their files."""
+        prepared = manifest.get("prepared", {})
+        if any(name in prepared for name in names):
+            self._commit(manifest, {**manifest, "prepared": {name: ready for name, ready in prepared.items() if name not in names}})
 
     def _quality_gate(self, name: str, old_entry: dict, built: dict) -> None:
         kind = self.catalog["artifacts"][name]["kind"]
@@ -629,55 +811,131 @@ class DataManager:
         return sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
 
     def rollback(self, stamp: str | None = None) -> list[str]:
-        """Bring back the databases saved in a snapshot, newest by default."""
-        snapshots = self.list_snapshots()
-        if not snapshots:
-            raise DataError("there is no older data to go back to yet")
-        chosen = stamp or snapshots[-1]
-        if chosen not in snapshots:
-            raise DataError(f"no snapshot named {chosen}; available: {', '.join(snapshots)}")
-        folder = self.data_dir / SNAPSHOT_DIR / chosen
+        """Undo the newest update, or the one named and every update after it.
+
+        The manifest points back to the earlier files, which were kept beside the new ones, so no
+        file moves. Folders updated by earlier versions of VarShift go back to their snapshots.
+        """
         with _Lock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
-            record = json.loads((folder / "entries.json").read_text(encoding="utf-8"))
-            # Check everything first, then swap all files or none, so a failure part way leaves no mixture.
-            pairs = []
-            for name in record:
-                for target in self._artifact_paths(name):
-                    saved = folder / target.name
-                    if not saved.exists():
-                        raise DataError(f"snapshot {chosen} is missing {target.name}")
-                    pairs.append((saved, target))
-            aside = folder / ".replaced"
-            aside.mkdir(exist_ok=True)
-            set_aside: list[tuple[Path, Path]] = []
-            put_back: list[tuple[Path, Path]] = []
-            try:
-                for saved, target in pairs:
-                    if target.exists():
-                        held = aside / target.name
-                        os.replace(target, held)
-                        set_aside.append((held, target))
-                    os.replace(saved, target)
-                    put_back.append((target, saved))
-            except OSError as exc:
-                for target, saved in reversed(put_back):
-                    os.replace(target, saved)
-                for held, target in reversed(set_aside):
-                    os.replace(held, target)
-                raise DataError(f"could not go back to snapshot {chosen}, so nothing was changed: {exc}") from exc
-            for name, entry in record.items():
-                manifest["files"][name] = entry
-            self._save_manifest(manifest)
-            shutil.rmtree(folder)
-            restored = list(record)
-            self._write_report("rollback", {"snapshot": chosen, "restored": restored})
+            runs = manifest.get("updates", [])
+            stamps = [run["stamp"] for run in runs]
+            snapshots = self.list_snapshots()
+            if stamp is None and runs:
+                chosen = runs[-1:]
+            elif stamp in stamps:
+                chosen = runs[stamps.index(stamp):]
+            elif stamp is None and snapshots or stamp in snapshots:
+                return self._rollback_snapshot(manifest, stamp or snapshots[-1])
+            elif stamp is None:
+                raise DataError("there is no older data to go back to yet")
+            else:
+                raise DataError(f"no update named {stamp}; available: {', '.join(stamps + snapshots) or 'none'}")
+            restored = self._undo(manifest, chosen)
+            self._sweep(manifest)
+            self._write_report("rollback", {"updates": [run["stamp"] for run in chosen], "restored": restored})
             return restored
+
+    def _undo(self, manifest: dict, runs: list[dict]) -> list[str]:
+        """Point each database these updates changed back at its previous entry, all or none."""
+        files = dict(manifest["files"])
+        restored: list[str] = []
+        for run in reversed(runs):
+            for name in run["artifacts"]:
+                history = files.get(name, {}).get("history", [])
+                if not history:
+                    raise DataError(f"there is no earlier {name} to go back to, so nothing was changed")
+                previous = {**history[0], **({"history": history[1:]} if history[1:] else {})}
+                missing = [p.name for p in self._artifact_paths(name, previous) if not p.is_file()]
+                if missing:
+                    raise DataError(f"the earlier {name} file {missing[0]} is missing, so nothing was changed")
+                files[name] = previous
+                if name not in restored:
+                    restored.append(name)
+        updated = {**manifest, "files": files, "updates": [run for run in manifest["updates"] if run not in runs]}
+        try:
+            self._save_manifest(updated)
+        except OSError as exc:
+            raise DataError(f"could not save the change, so nothing was changed: {exc}") from exc
+        manifest.clear()
+        manifest.update(updated)
+        return restored
+
+    def _rollback_snapshot(self, manifest: dict, chosen: str) -> list[str]:
+        """Bring back the databases an earlier version of VarShift saved in snapshots/."""
+        folder = self.data_dir / SNAPSHOT_DIR / chosen
+        record = json.loads((folder / "entries.json").read_text(encoding="utf-8"))
+        # Snapshot files have the fixed names. Check everything first, then swap all files or none.
+        pairs = []
+        for name in record:
+            for target in self._artifact_paths(name):
+                saved = folder / target.name
+                if not saved.exists():
+                    raise DataError(f"snapshot {chosen} is missing {target.name}")
+                pairs.append((saved, target))
+        aside = folder / ".replaced"
+        aside.mkdir(exist_ok=True)
+        set_aside: list[tuple[Path, Path]] = []
+        put_back: list[tuple[Path, Path]] = []
+        try:
+            for saved, target in pairs:
+                if target.exists():
+                    held = aside / target.name
+                    os.replace(target, held)
+                    set_aside.append((held, target))
+                os.replace(saved, target)
+                put_back.append((target, saved))
+        except OSError as exc:
+            for target, saved in reversed(put_back):
+                os.replace(target, saved)
+            for held, target in reversed(set_aside):
+                os.replace(held, target)
+            raise DataError(f"could not go back to snapshot {chosen}, so nothing was changed: {exc}") from exc
+        for name, entry in record.items():
+            manifest["files"][name] = entry
+        self._save_manifest(manifest)
+        shutil.rmtree(folder)
+        self._sweep(manifest)
+        restored = list(record)
+        self._write_report("rollback", {"snapshot": chosen, "restored": restored})
+        return restored
 
     def _prune_snapshots(self) -> None:
         snapshots = self.list_snapshots()
         for stamp in snapshots[:-KEEP_SNAPSHOTS]:
             shutil.rmtree(self.data_dir / SNAPSHOT_DIR / stamp, ignore_errors=True)
+
+    # clean-up
+    def _sweep(self, manifest: dict) -> list[str]:
+        """Delete data files that no entry, history or prepared build names any more, and return their names.
+
+        Only files that belong to a database VarShift knows are touched. A file still open, which
+        Windows won't delete, is left for the next clean-up.
+        """
+        known = set(self.catalog["artifacts"]) | set(manifest.get("files", {}))
+        named = [(name, version) for name, entry in manifest.get("files", {}).items() for version in (entry, *entry.get("history", []))]
+        named += list(manifest.get("prepared", {}).items())
+        in_use: set[Path] = set()
+        for name, version in named:
+            in_use.update(self._artifact_paths(name, version) if name in self.catalog["artifacts"] else [db_path(self.data_dir, name, version)])
+        owners = sorted(known, key=len, reverse=True)
+        deleted = []
+        for folder, suffix in ((self.data_dir / DB_DIR, ".sqlite"), (self.data_dir / SCORE_DIR, ".bw")):
+            if not folder.is_dir():
+                continue
+            for path in sorted(folder.iterdir()):
+                if path.suffix != suffix or path in in_use or not path.is_file():
+                    continue
+                owner = next((name for name in owners if path.name == f"{name}{suffix}" or path.name.startswith(f"{name}.")), None)
+                if owner not in self.catalog["artifacts"] or self.catalog["artifacts"][owner]["kind"] in FIXED_KINDS:
+                    continue
+                try:
+                    os.remove(path)
+                except PermissionError:
+                    log.info("  %s is still open; it will be removed next time", path.name)
+                    continue
+                deleted.append(path.name)
+        return deleted
 
     # verify
     def verify(self) -> list[tuple[str, bool, str]]:
@@ -739,6 +997,30 @@ def _still_going(what: str):
     finally:
         finished.set()
         speaker.join()
+
+
+def _source_changed(entry: dict, source_id: str, url: str, remote: RemoteInfo) -> bool:
+    """Whether the server's file differs from the one this entry was built from."""
+    stored = entry.get("sources", {}).get(source_id) or {}
+    same_file = url == stored.get("url")
+    same_content = (remote.etag, remote.last_modified) == (stored.get("etag"), stored.get("last_modified"))
+    # A server that makes the file for each request, as ClinGen does, sends no ETag and a date of now.
+    dated = bool(remote.last_modified) and not _just_now(remote.last_modified)
+    if not (remote.etag or dated):
+        # No version headers, so a small file like this is just read again after a while.
+        same_content = not _older_than(entry.get("built_at", ""), RECHECK_DAYS)
+    return not (same_file and same_content)
+
+
+def _run_stamp(manifest: dict) -> str:
+    """A name for an update, which rollback takes: its time, made unique if two run within a second."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    taken = {run["stamp"] for run in manifest.get("updates", [])}
+    chosen, number = stamp, 1
+    while chosen in taken:
+        number += 1
+        chosen = f"{stamp}-{number}"
+    return chosen
 
 
 def _older_than(stamp: str, days: int) -> bool:

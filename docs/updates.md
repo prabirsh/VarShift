@@ -43,7 +43,8 @@ flowchart TD
     SHRINK ==>|"Yes"| KEEP["Keep the current data; report why"]
     SHRINK ==>|"No"| TEST{"Known variants pass on the new file?"}
     TEST ==>|"No"| KEEP
-    TEST ==>|"Yes"| SWITCH["Save the old file as a snapshot; switch to the new one"]
+    TEST ==>|"Yes"| COMPARE["Compare with the current data; save what changed"]
+    COMPARE ==> SWITCH["Switch to the new file; keep the old one beside it"]
 ```
 
 Any failure leaves what is installed untouched. Each run writes a report to `reports/` in the data folder.
@@ -53,14 +54,34 @@ Any failure leaves what is installed untouched. Each run writes a report to `rep
 ## Commands
 
 ```bash
-varshift update check                  # what is new; changes nothing
-varshift update                        # apply the automatic ones
+varshift update check                  # what is new, with sizes and build times; changes nothing
+varshift update                        # apply the automatic ones; in a terminal it asks first
+varshift update yes                    # the same, without the question
 varshift update approve=transcripts    # also apply transcript updates
 varshift update approve=dbsnp          # one advanced database
+varshift changes                       # what the latest updates changed
 varshift rollback                      # go back to the previous data
 ```
 
-The last two snapshots are kept. Each result records the data versions it used, so you can tell which data produced an older result.
+`varshift update check` gives each update's download size, from the server's headers, and how long its last build took, as in `clinvar.hg19  new version  412 MB, about 10 min to build`. The size counts every file the rebuild downloads, not only the one that changed. In a terminal, `varshift update` says what it will update and asks first, as in `Download 412 MB and build for about 35 min? [Y/n]`; Enter means yes. Scripts, pipes and `yes` never ask. The time leaves out the download, which depends on your connection.
+
+A new version of a database is written beside the current one, under a name with its version, such as `clinvar.hg19.2026-11-08.sqlite`, and the switch is a single save of `manifest.json`. A run that already has the old file open finishes on it, on Windows too, and the next run uses the new one. The two previous versions of each database are kept, so `varshift rollback` only points back to the previous file, and running it again goes back one more update; nothing is moved or copied. Files nothing points to any more are deleted after each update and rollback, and one still open is left for the next time. The reference genomes and the hg19 to hg38 mapping are installed once and keep their fixed names. Each result records the data versions it used, so you can tell which data produced an older result.
+
+## What changed
+
+Before it switches to a new build, or keeps one ready for your approval, an update compares it with the database in use and saves a summary in `reports/` in the data folder. `varshift changes` shows the latest ones, newest first:
+
+```text
+clinvar.hg19, 2026-10-25 to 2026-11-08 (in use); compared on 2026-12-05
+  Variants: 0 added, 2 removed, 16 reclassified
+    12 VUS to Pathogenic or Likely pathogenic
+    4 Benign or Likely benign to Conflicting
+  Most reclassified: NRAS (16)
+  Every reclassified variant: /home/me/varshift-data/reports/changes-2026-12-05-clinvar.hg19.tsv
+  Records: clinvar 15,200 (-2), clinvar_names 2,106 (no change)
+```
+
+A ClinVar classification is grouped as Pathogenic or Likely pathogenic, VUS, Benign or Likely benign, Conflicting, or Other, as in the HTML report, and a variant counts as reclassified when it moves between groups. Pathogenic to Likely pathogenic doesn't count. The list has each reclassified variant's gene, position, old and new classification and review status, and its ClinVar link. For transcripts, the summary counts those added, removed and given a new version, and names the genes whose MANE Select transcript changes, which is what to look at before you approve one. Every other database gets its records gained and lost, table by table. In brackets, each summary says whether its build is in use, ready to switch to, or not in use any more, as after a rollback.
 
 ## Which updates apply on their own
 
@@ -70,6 +91,8 @@ The last two snapshots are kept. Each result records the data versions it used, 
 | Your approval | RefSeq, GENCODE, MANE, dbSNP, gnomAD, 1000 Genomes, REVEL, AlphaMissense, phyloP | Transcript releases can change c. and p. names you have already reported, and the others are very large downloads |
 | Once | Reference genomes, chain files | Not expected to change |
 | Your own file | COSMIC, Census, fusions, OMIM, SpliceAI, PrimateAI | They need your account, so VarShift can't fetch them. To update one, download the new release and run `varshift add` again |
+
+An update that waits for your approval can be built and checked ahead of time, beside the current data, which stays in use until you approve. `varshift update check` then lists it as `prepared`, and `varshift update approve=transcripts` switches to it in seconds, with nothing to download. If a newer release has come out since, approving builds that one ahead instead, and you approve again once it is ready.
 
 When you approve a transcript update, run `varshift validate` afterwards.
 

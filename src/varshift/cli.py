@@ -568,18 +568,33 @@ def _update(values: Values) -> int:
             values, data_dir, "Run varshift update from PowerShell instead, which uses the same folder. varshift update check works here, as it changes nothing."
         )
     manager = DataManager(data_dir)
-    items = manager.update(values.items("approve"), check_only=values.has("check"))
+    declined = []
+
+    def confirm(due: list) -> bool:
+        print("To update: " + ", ".join(item.artifact for item in due))
+        if _ask(_update_question(due)).lower() in ("", "y", "yes"):
+            return True
+        declined.append(due)
+        return False
+
+    asking = sys.stdin.isatty() and not values.has("yes") and not values.has("check")
+    items = manager.update(values.items("approve"), check_only=values.has("check"), confirm=confirm if asking else None)
     failed = False
     updated = 0
     waiting = 0
     for item in items:
         label = {"none": "up to date", "updated": "UPDATED", "failed": "FAILED", "available": "new version"}.get(item.action, item.action.replace("_", " "))
         detail = item.detail if item.action != "none" else ""
+        if item.action in ("available", "needs_approval") and item.sizes:
+            detail = f"{_update_cost(item)}; {detail}"
         print(f"{item.artifact:24} {label:16} {detail}")
         failed = failed or item.action in ("failed", "error")
         updated += item.action == "updated"
-        waiting += item.action in ("needs_approval", "available")
+        waiting += item.action in ("needs_approval", "available", "prepared")
     clear_applied(data_dir, [item.artifact for item in items if item.action in ("updated", "none")])
+    if declined:
+        print("\nNothing was changed.")
+        return 1
     if values.has("check"):
         print(f"\n{waiting} new, nothing changed.")
     else:
@@ -587,11 +602,78 @@ def _update(values: Values) -> int:
     return 1 if failed else 0
 
 
+def _size_text(size: int) -> str:
+    megabytes = size / 1024**2
+    if megabytes >= 1024:
+        return f"{megabytes / 1024:.1f} GB"
+    if megabytes >= 10:
+        return f"{megabytes:,.0f} MB"
+    if size >= 1000 * 1024:
+        return f"{megabytes:.1f} MB"
+    return f"{max(1, round(size / 1024))} KB"
+
+
+def _download_text(items: list) -> str:
+    from .pipeline.manager import download_total
+
+    total, complete = download_total(items)
+    if not total:
+        return "files of unknown size"
+    return _size_text(total) if complete else f"at least {_size_text(total)}"
+
+
+def _build_time_text(seconds: float) -> str:
+    from .pipeline.fetch import duration_label
+
+    return "under a minute" if seconds < 60 else f"about {duration_label(seconds)}"
+
+
+def _update_cost(item) -> str:
+    """What one update costs, as `varshift update check` shows it: 412 MB, about 10 min to build."""
+    text = _download_text([item])
+    if item.build_seconds is not None:
+        text += f", {_build_time_text(item.build_seconds)} to build"
+    return text
+
+
+def _update_question(due: list) -> str:
+    """Download 412 MB and build for about 35 min? The time is from each database's last build."""
+    question = f"Download {_download_text(due)} and build"
+    if all(item.build_seconds is not None for item in due):
+        question += f" for {_build_time_text(sum(item.build_seconds for item in due))}"
+    return question + "? [Y/n]"
+
+
 def _rollback(values: Values) -> int:
     from .pipeline.manager import DataManager
 
     restored = DataManager(resolve_data_dir(values.get("data"))).rollback(values.get("to"))
     print("Restored: " + ", ".join(restored))
+    return 0
+
+
+CHANGES_SHOWN = 10
+
+
+def _changes(values: Values) -> int:
+    from .pipeline.changes import latest_summaries, state_of, summary_lines
+    from .pipeline.manager import REPORT_DIR, DataManager
+
+    data_dir = resolve_data_dir(values.get("data"))
+    reports = data_dir / REPORT_DIR
+    summaries = latest_summaries(reports, CHANGES_SHOWN)
+    if not summaries:
+        print("No changes recorded yet. Each update that installs a new version of a database records what changed in it.")
+        return 0
+    manifest = DataManager(data_dir).load_manifest()
+    print("What the latest updates changed, newest first:")
+    for summary in summaries:
+        print()
+        for line in summary_lines(summary, state_of(summary, manifest), reports):
+            print(line)
+    older = len(list(reports.glob("changes-*.json"))) - len(summaries)
+    if older > 0:
+        print(f"\n{older} older summaries are in {reports}")
     return 0
 
 
@@ -771,6 +853,7 @@ HANDLERS = {
     "remove": _remove,
     "update": _update,
     "rollback": _rollback,
+    "changes": _changes,
     "status": _status,
     "doctor": _doctor,
     "explain": _explain,

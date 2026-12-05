@@ -98,6 +98,8 @@ class SourceRules(unittest.TestCase):
         allowed = {
             "store.py": {"marks", "table"},
             "builders.py": {"folder"},
+            # Only a table name that is a plain lowercase word; tests/test_changes.py checks the others are skipped.
+            "changes.py": {"table"},
         }
         for path, tree in sources():
             for node in ast.walk(tree):

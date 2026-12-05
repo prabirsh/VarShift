@@ -23,7 +23,7 @@ from varshift.pipeline import manager as manager_module
 from varshift.pipeline import updatecheck
 from varshift.pipeline.fetch import Fetcher
 from varshift.pipeline.manager import DataManager, load_catalog
-from varshift.store import DataStore
+from varshift.store import DataStore, db_path
 from varshift.updates import read_status
 
 DEMO_SOURCES = Path(__file__).resolve().parents[1] / "demo" / "sources"
@@ -252,7 +252,7 @@ class Lifecycle(WithServer):
         items = {i.artifact: i for i in manager.update()}
         self.assertEqual(items["clinvar.hg19"].action, "updated", items["clinvar.hg19"].detail)
         self.assertEqual(self._clinvar_rows(), rows_before + 1)
-        self.assertTrue(manager.list_snapshots())
+        self.assertEqual(len(manager.load_manifest()["files"]["clinvar.hg19"]["history"]), 1)
 
         restored = manager.rollback()
         self.assertIn("clinvar.hg19", restored)
@@ -317,44 +317,15 @@ class Lifecycle(WithServer):
         self.assertEqual(items["civic"].action, "error")
 
     def test_a_tampered_file_is_detected(self):
-        target = self.data / "db" / "civic.sqlite"
+        target = db_path(self.data, "civic", self.manager.load_manifest()["files"]["civic"])
         original = target.read_bytes()
         target.chmod(0o644)
         try:
             target.write_bytes(original + b"tampered")
             bad = [name for name, ok, _ in self.manager.verify() if not ok]
-            self.assertEqual(bad, ["civic.sqlite"])
+            self.assertEqual(bad, [target.name])
         finally:
             target.write_bytes(original)
-
-    def test_rollback_that_fails_part_way_changes_nothing(self):
-        store = DataStore(self.data)
-        ref = store.genome("hg19").fetch("chr7", 140500099, 140500100)
-        store.close()
-        alt = "A" if ref != "A" else "C"
-        self._rewrite_clinvar("hg19", append=f"7\t140500100\t999999998\t{ref}\t{alt}\t.\t.\tALLELEID=2;CLNSIG=Benign;GENEINFO=BRAF:673\n")
-        manager = self._make_manager()
-        try:
-            items = {i.artifact: i for i in manager.update()}
-            self.assertEqual(items["clinvar.hg19"].action, "updated", items["clinvar.hg19"].detail)
-            rows_now = self._clinvar_rows()
-            real_replace, calls = os.replace, []
-
-            def in_use_on_the_second_move(source, target):
-                calls.append(source)
-                if len(calls) == 2:
-                    raise PermissionError("the file is in use by another process")
-                return real_replace(source, target)
-
-            with mock.patch("varshift.pipeline.manager.os.replace", side_effect=in_use_on_the_second_move):
-                with self.assertRaises(DataError):
-                    manager.rollback()
-            self.assertEqual(self._clinvar_rows(), rows_now, "the newer data must still be in place")
-            self.assertTrue(all(ok for _, ok, _ in manager.verify()), "files and manifest must still agree")
-            self.assertIn("clinvar.hg19", manager.rollback(), "the snapshot must still be usable")
-            self.assertEqual(self._clinvar_rows(), rows_now - 1)
-        finally:
-            shutil.copy(DEMO_SOURCES / "clinvar.hg19.vcf.gz", self.www / "clinvar.hg19.vcf.gz")
 
     def test_rollback_with_nothing_saved_says_so(self):
         empty = tempfile.TemporaryDirectory()
@@ -389,16 +360,20 @@ class AdvancedDatabases(WithServer):
     def _installed(self):
         return set(self.manager.load_manifest()["files"])
 
+    def _file_of(self, name):
+        return self.manager._artifact_paths(name, self.manager.load_manifest()["files"][name])[0]
+
     def test_a_small_database_is_added_used_and_removed(self):
         done = self.manager.add("hotspots")
         self.assertEqual([item["artifact"] for item in done], ["hotspots"])
-        self.assertTrue((self.data / "db" / "hotspots.sqlite").is_file())
+        installed = self._file_of("hotspots")
+        self.assertTrue(installed.is_file())
         self.assertEqual(list((self.data / "downloads").iterdir()), [])
         _, record = self._record("NRAS Q61K")
         self.assertEqual(record["evidence"]["advanced"]["hotspots"]["status"], "found")
 
         self.assertEqual(self.manager.remove("hotspots"), ["hotspots"])
-        self.assertFalse((self.data / "db" / "hotspots.sqlite").exists())
+        self.assertEqual(list((self.data / "db").glob("hotspots*")), [])
         _, record = self._record("NRAS Q61K")
         self.assertNotIn("hotspots", record["evidence"]["advanced"])
 
@@ -413,7 +388,9 @@ class AdvancedDatabases(WithServer):
     def test_conservation_scores_are_kept_as_the_original_file(self):
         self.manager.add("phylop")
         self.addCleanup(self.manager.remove, "phylop")
-        self.assertTrue((self.data / "scores" / "phylop.hg19.bw").is_file())
+        installed = self._file_of("phylop.hg19")
+        self.assertEqual((installed.parent.name, installed.suffix), ("scores", ".bw"))
+        self.assertTrue(installed.is_file())
         store = DataStore(self.data)
         try:
             self.assertEqual(store.phylop("hg19", "chr7", 101), 2.5)

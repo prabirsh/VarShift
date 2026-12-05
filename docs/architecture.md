@@ -47,24 +47,23 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 
 ```text
 varshift-data/
-  manifest.json          what is installed: versions, sizes, SHA-256 of each file, sources, licences
+  manifest.json          what is installed: which file is in use, versions, sizes, SHA-256 of each file, sources, licences
   genome/hg19.fa, .fai   uncompressed, for fast random access
   genome/hg38.fa, .fai
-  db/
+  db/                    each name also carries its version, as in clinvar.hg19.2026-11-08.sqlite
     transcripts.hg19.sqlite, transcripts.hg38.sqlite
     clinvar.hg19.sqlite, clinvar.hg38.sqlite
-    liftover.hg19_hg38.sqlite, liftover.hg38_hg19.sqlite
+    liftover.hg19_hg38.sqlite, liftover.hg38_hg19.sqlite   installed once, so no version in the name
     genes.sqlite         HGNC, ClinGen, gnomAD constraint, HPO
     proteins.sqlite      UniProt, Pfam regions
     civic.sqlite
     dbsnp.hg19.sqlite, revel.hg38.sqlite, ...   only the advanced databases you added
   scores/                phyloP, if you added it, as the original bigWig files
   update_status.json     what the last update check found
-  snapshots/             the previous version of anything updated
   reports/               a report of each setup and update
 ```
 
-One file per source and build means a weekly update replaces only what changed. A process already running keeps the file it opened, so an update never disturbs it.
+One file per source and build means a weekly update replaces only what changed. A new version is written under a new name and switched in by saving the manifest, so a process already running keeps the file it opened, and an update never disturbs it.
 
 ## Design decisions
 

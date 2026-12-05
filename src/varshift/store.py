@@ -24,20 +24,24 @@ SCORE_DIR = "scores"
 SCHEMA_VERSION = 1
 
 
-_DB_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.sqlite")
+_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def db_path(data_dir: Path, name: str, entry: dict | None = None) -> Path:
-    """The database file in use: the one its manifest entry names, else the fixed name older folders use.
+def named_file(data_dir: Path, folder: str, fixed: str, entry: dict | None) -> Path:
+    """The data file in use: the one its manifest entry names, else the fixed name older folders use.
 
-    A rebuilt database arrives under a new name, so a run that already has the old file open keeps it.
+    A rebuilt file arrives under a new name, so a run that already has the old file open keeps it.
     """
     named = (entry or {}).get("file")
     if named is None:
-        return Path(data_dir) / DB_DIR / f"{name}.sqlite"
-    if not isinstance(named, str) or not _DB_FILE_NAME.fullmatch(named):
-        raise DataError(f"the manifest in {data_dir} names {named!r} as the {name} file, which isn't a database file name; run: varshift setup rebuild")
-    return Path(data_dir) / DB_DIR / named
+        return Path(data_dir) / folder / fixed
+    if not isinstance(named, str) or not _FILE_NAME.fullmatch(named) or Path(named).suffix != Path(fixed).suffix:
+        raise DataError(f"the manifest in {data_dir} names {named!r} as a file in {folder}, which isn't a data file name; run: varshift setup rebuild")
+    return Path(data_dir) / folder / named
+
+
+def db_path(data_dir: Path, name: str, entry: dict | None = None) -> Path:
+    return named_file(data_dir, DB_DIR, f"{name}.sqlite", entry)
 
 
 def ucsc_bin(start: int, end: int) -> int:
@@ -62,8 +66,13 @@ def bins_for_range(start: int, end: int) -> list[int]:
     return bins
 
 
+def readonly_uri(path: Path) -> str:
+    """How a database is opened, or attached, read-only: nothing writes to an installed file."""
+    return f"{Path(path).resolve().as_uri()}?mode=ro&immutable=1"
+
+
 def open_readonly(path: Path) -> sqlite3.Connection:
-    uri = f"{Path(path).resolve().as_uri()}?mode=ro&immutable=1"
+    uri = readonly_uri(path)
     try:
         con = sqlite3.connect(uri, uri=True)
         con.execute("PRAGMA query_only=ON")
@@ -523,7 +532,8 @@ class DataStore:
     def phylop(self, build: str, contig: str, position: int) -> float | None:
         reader = self._score_files.get(build)
         if reader is None:
-            path = self.data_dir / SCORE_DIR / f"phylop.{build}.bw"
+            name = f"phylop.{build}"
+            path = named_file(self.data_dir, SCORE_DIR, f"{name}.bw", self.manifest.get("files", {}).get(name))
             if not path.is_file():
                 return None
             reader = BigWig(path)

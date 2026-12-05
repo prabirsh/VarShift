@@ -191,10 +191,11 @@ A notice appears by itself when something newer exists. Reading it is one small 
 ```bash
 varshift update check
 varshift update
+varshift changes
 varshift rollback
 ```
 
-New data is built beside the current data, tested with known variants, and only then switched in. Transcript updates can change names, so they wait for your approval. [Details, and how to schedule it](docs/updates.md).
+New data is built beside the current data, tested with known variants, and only then switched in. `varshift changes` then lists what changed, including every ClinVar variant reclassified. Transcript updates can change names, so they wait for your approval. [Details, and how to schedule it](docs/updates.md).
 
 ## Benchmarks and requirements
 
@@ -251,7 +252,7 @@ Not covered: CNVs and structural variant calling, and effects on mitochondrial t
 | `varshift setup` | Choose builds, then download and build the data |
 | `varshift databases` | List every database, its size and licence |
 | `varshift add NAME`, `varshift remove NAME` | Add or remove an advanced database |
-| `varshift update`, `varshift rollback` | Apply new versions, or go back |
+| `varshift update`, `varshift changes`, `varshift rollback` | Apply new versions, see what they changed, or go back |
 | `varshift status`, `varshift doctor` | What is installed, and a check of this computer |
 | `varshift explain INPUT` | Show each step, file and query |
 | `varshift selftest`, `varshift validate`, `varshift benchmark` | Known variants, accuracy, and speed |

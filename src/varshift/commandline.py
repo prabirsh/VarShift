@@ -102,10 +102,19 @@ COMMANDS: dict[str, Command] = {
     "update": Command(
         "Bring the databases up to date",
         options={"approve": "also apply updates that can change names, such as transcripts (or: all)", **DATA_OPTION},
-        flags={"check": "only report what is new; change nothing", **WINDOWS_DRIVE_FLAG},
+        flags={
+            "check": "only report what is new, with download sizes and build times; change nothing",
+            "yes": "don't ask before downloading (scripts and pipes never ask)",
+            **WINDOWS_DRIVE_FLAG,
+        },
         examples=("varshift update check", "varshift update", "varshift update approve=transcripts"),
     ),
-    "rollback": Command("Go back to the previous data", options={"to": "snapshot name; the newest by default", **DATA_OPTION}),
+    "rollback": Command("Go back to the previous data", options={"to": "the update to undo, with every update after it; the newest by default", **DATA_OPTION}),
+    "changes": Command(
+        "Show what the latest updates changed: variants reclassified, transcripts changed, records gained and lost",
+        options=DATA_OPTION,
+        examples=("varshift changes",),
+    ),
     "status": Command("Show what is installed, how old it is, and whether updates are waiting", options=DATA_OPTION),
     "doctor": Command("Check this computer and the data folder", options=DATA_OPTION, flags={"verify": "also compare every data file with its recorded checksum"}),
     "explain": Command(
