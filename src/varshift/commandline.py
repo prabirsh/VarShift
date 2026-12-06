@@ -105,6 +105,7 @@ COMMANDS: dict[str, Command] = {
         flags={
             "check": "only report what is new, with download sizes and build times; change nothing",
             "yes": "don't ask before downloading (scripts and pipes never ask)",
+            "background": "run as the background updater does: quietly, at low priority, recording what happened for the next run to tell",
             **WINDOWS_DRIVE_FLAG,
         },
         examples=("varshift update check", "varshift update", "varshift update approve=transcripts"),
@@ -143,7 +144,7 @@ COMMANDS: dict[str, Command] = {
     "config": Command(
         "Show or change settings",
         options={
-            "updates": "on or off: the quick check for new database versions",
+            "updates": "on, check or off: on fetches and builds new versions in the background after a run; check only tells you",
             "data": "the data folder to use from now on",
             "mode": "tumour, inherited or none: the mode annotate uses when mode= isn't given",
             "color": "auto, yes or no: colour on the screen when color= isn't given",

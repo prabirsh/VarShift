@@ -94,12 +94,18 @@ class UpdateItem:
     build_seconds: float | None = None
     # A build prepared earlier is of the release the server has now, so approving it is just a switch.
     ready: bool = False
+    # What the server has now is the release you went back from with varshift rollback.
+    undone: bool = False
 
 
 def download_total(items: list[UpdateItem]) -> tuple[int, bool]:
     """Bytes these updates download, a file two of them share counted once, and whether every size is known."""
     sizes = {source: size for item in items for source, size in item.sizes.items()}
     return sum(size for size in sizes.values() if size), all(sizes.values())
+
+
+class LockHeld(SetupError):
+    """Another setup or update is working in the data folder."""
 
 
 class _Lock:
@@ -116,7 +122,7 @@ class _Lock:
                 self.path.unlink(missing_ok=True)
                 descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             else:
-                raise SetupError(f"another setup or update is running in this data folder ({self.path})") from None
+                raise LockHeld(f"another setup or update is running in this data folder ({self.path})") from None
         with os.fdopen(descriptor, "w") as handle:
             handle.write(str(os.getpid()))
         return self
@@ -477,7 +483,8 @@ class DataManager:
         """Switch to a placed build by saving the manifest; a running annotation keeps its old file.
 
         The entry it replaces goes into the entry's history for rollback, and a build prepared for
-        the same database is no longer needed. `run` names the update this is part of.
+        the same database is no longer needed, nor is a note that you went back from one of its
+        releases. `run` names the update this is part of.
         """
         versioned = "file" in entry
         previous = manifest["files"].get(name)
@@ -487,6 +494,12 @@ class DataManager:
         updated = {**manifest, "files": {**manifest["files"], name: entry}}
         if name in manifest.get("prepared", {}):
             updated["prepared"] = {other: ready for other, ready in manifest["prepared"].items() if other != name}
+        if name in manifest.get("rolled_back", {}):
+            kept = {other: undone for other, undone in manifest["rolled_back"].items() if other != name}
+            if kept:
+                updated["rolled_back"] = kept
+            else:
+                del updated["rolled_back"]
         if run is not None and versioned:
             runs = [dict(r) for r in manifest.get("updates", [])]
             if not runs or runs[-1]["stamp"] != run:
@@ -615,6 +628,9 @@ class DataManager:
             prepared = manifest.get("prepared", {}).get(name)
             if prepared is not None and item.changed and not item.error:
                 item.ready = not any(_source_changed(prepared, source_id, url, remote) for source_id, (url, remote) in checked.items())
+            undone = manifest.get("rolled_back", {}).get(name)
+            if undone is not None and item.changed and not item.error:
+                item.undone = not any(_source_changed(undone, source_id, url, remote) for source_id, (url, remote) in checked.items())
             if item.changed and not item.error:
                 # A rebuild downloads every file the database is made from, not only the one that changed.
                 for source_id in artifact["sources"]:
@@ -641,6 +657,8 @@ class DataManager:
         options: dict | None = None,
         confirm: Callable[[list[UpdateItem]], bool] | None = None,
         prepare: bool = False,
+        hold: dict[str, str] | None = None,
+        keep_undone: bool = False,
     ) -> list[UpdateItem]:
         """Apply new source versions. Automatic sources go ahead; the rest wait for approval.
 
@@ -650,9 +668,13 @@ class DataManager:
 
         `confirm`, when given, sees what is about to be downloaded, with its sizes and build times,
         before anything is. If it says no, nothing is downloaded or built.
+
+        The background updater passes `hold`, the databases not to try yet, each with the reason,
+        and `keep_undone`, which leaves alone a release you went back from with varshift rollback.
         """
         approve = approve or []
         options = options or {}
+        hold = hold or {}
         self._prepare_folders()
         with _Lock(self.data_dir / ".lock"):
             items = self.check_updates()
@@ -661,6 +683,11 @@ class DataManager:
             order = {"genome": 0, "liftover": 1, "transcripts": 2, "clinvar": 3}
             work: list[tuple[str, UpdateItem]] = []
             for item in sorted(items, key=lambda i: order.get(self.catalog["artifacts"][i.artifact]["kind"], 9)):
+                # Held comes first: a source that failed recently and still fails isn't reported again.
+                if item.artifact in hold and (item.changed or item.error):
+                    item.action = "held"
+                    item.detail = hold[item.artifact]
+                    continue
                 if item.error:
                     item.action = "error"
                     item.detail = item.error
@@ -670,7 +697,10 @@ class DataManager:
                     continue
                 approved = "all" in approve or item.artifact in approve or item.artifact.split(".")[0] in approve
                 stale = item.artifact in manifest.get("prepared", {}) and not item.ready
-                if item.ready and approved and not check_only:
+                if item.undone and keep_undone:
+                    item.action = "held"
+                    item.detail = "this is the release you went back from with varshift rollback; to apply it again: varshift update"
+                elif item.ready and approved and not check_only:
                     work.append(("switch", item))
                 elif item.ready:
                     item.action = "prepared"
@@ -724,7 +754,9 @@ class DataManager:
             entry = self._place(built)
             self._note_changes(manifest, name, entry)
             if prepare:
-                self._commit(manifest, {**manifest, "prepared": {**manifest.get("prepared", {}), name: {**entry, "prepared_at": utc_now()}}})
+                # The title is for the notice that it's ready; switching to it drops both extras.
+                ready = {**entry, "prepared_at": utc_now(), "title": self.catalog["artifacts"][name].get("title", name)}
+                self._commit(manifest, {**manifest, "prepared": {**manifest.get("prepared", {}), name: ready}})
                 item.action = "prepared"
                 item.detail = f"version {entry['source']['version']} built and checked; to switch to it: varshift update approve={name}"
                 if newer:
@@ -764,7 +796,7 @@ class DataManager:
     def _switch_prepared(self, manifest: dict, item: UpdateItem, run: str) -> None:
         """Switch to a build prepared earlier; it was built and checked then, so this takes seconds."""
         name = item.artifact
-        ready = {key: value for key, value in manifest["prepared"][name].items() if key != "prepared_at"}
+        ready = {key: value for key, value in manifest["prepared"][name].items() if key not in ("prepared_at", "title")}
         missing = [p.name for p in self._artifact_paths(name, ready) if not p.is_file()]
         if missing:
             item.action = "failed"
@@ -837,9 +869,14 @@ class DataManager:
             return restored
 
     def _undo(self, manifest: dict, runs: list[dict]) -> list[str]:
-        """Point each database these updates changed back at its previous entry, all or none."""
+        """Point each database these updates changed back at its previous entry, all or none.
+
+        The newest release undone for each database is remembered in `rolled_back`, so the
+        background updater doesn't apply it again. varshift update still does, when you run it.
+        """
         files = dict(manifest["files"])
         restored: list[str] = []
+        undone = dict(manifest.get("rolled_back", {}))
         for run in reversed(runs):
             for name in run["artifacts"]:
                 history = files.get(name, {}).get("history", [])
@@ -849,10 +886,17 @@ class DataManager:
                 missing = [p.name for p in self._artifact_paths(name, previous) if not p.is_file()]
                 if missing:
                     raise DataError(f"the earlier {name} file {missing[0]} is missing, so nothing was changed")
-                files[name] = previous
                 if name not in restored:
+                    leaving = files[name]
+                    undone[name] = {
+                        "sources": leaving.get("sources", {}),
+                        "built_at": leaving.get("built_at", ""),
+                        "version": leaving.get("source", {}).get("version", ""),
+                        "at": utc_now(),
+                    }
                     restored.append(name)
-        updated = {**manifest, "files": files, "updates": [run for run in manifest["updates"] if run not in runs]}
+                files[name] = previous
+        updated = {**manifest, "files": files, "updates": [run for run in manifest["updates"] if run not in runs], "rolled_back": undone}
         try:
             self._save_manifest(updated)
         except OSError as exc:

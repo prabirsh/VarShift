@@ -6,6 +6,7 @@ memory until they are saved, and nothing about a query is written to disk unless
 
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -20,7 +21,7 @@ from .errors import DataError, InputError, ReferenceMismatch, ResolveError, VarS
 from .examples import MENU_KINDS, menu_lines, render_examples
 from .output import ReportContext, ReportFolder, default_folder, format_of, open_file_sink, render_card
 from .pipeline.demo import build_demo_store, find_demo_dir
-from .store import DataStore
+from .store import MANIFEST, DataStore
 from .suggest import apply_choice, suggest, typo_question
 from .vcf import looks_like_vcf
 
@@ -45,6 +46,12 @@ _WORDS = """Words you can type at the prompt:
 
 def _now() -> datetime:
     return datetime.now()
+
+
+def _in_use(manifest: dict) -> dict:
+    """Which build of each database a manifest points to. A build only prepared doesn't count."""
+    files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+    return {name: (entry.get("file"), entry.get("built_at"), entry.get("source", {}).get("version")) for name, entry in files.items() if isinstance(entry, dict)}
 
 
 @dataclass(eq=False)  # the same query typed twice gives two results, so equal content isn't the same result
@@ -77,6 +84,7 @@ class Session:
         self.demo = False
         self.store: DataStore | None = None
         self.annotator: Annotator | None = None
+        self.told_new_data = False
 
     # the whole session
     def run(self) -> int:
@@ -110,6 +118,19 @@ class Session:
             if lines is None or (len(lines) == 1 and lines[0].strip().lower() in {""} | _QUIT):
                 return self._quit()
             self._dispatch(lines)
+            self._note_new_data()
+
+    def _note_new_data(self) -> None:
+        """Say once if a background update switched in new data. This session goes on with what it opened."""
+        if self.told_new_data or self.demo:
+            return
+        try:
+            now = json.loads((self.store.data_dir / MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if _in_use(now) != _in_use(self.store.manifest):
+            self.told_new_data = True
+            self._say("New data was installed in the background; it will be used from your next session.")
 
     def _read(self) -> list[str] | None:
         """One line, or several when they were pasted together."""

@@ -27,6 +27,21 @@ varshift config updates=off
 
 If no check has been possible and your data is over 30 days old, the notice says that instead.
 
+What an update in the background did is told the same way. An update or a failure is told once:
+
+```text
+Updated in the background on 9 November: ClinVar hg19 2026-11-08, 87 variants reclassified. See: varshift changes
+The background update of CIViC failed: connection refused. It will try again tomorrow.
+```
+
+A build that is ready and waits for your approval is told on every run until you use it:
+
+```text
+Ready to switch: transcripts (hg19), MANE Select changes for 14 genes. To use it: varshift update approve=transcripts
+```
+
+`varshift status` lists everything background updates did in the last 30 days, including what was already told, and doesn't use up the one-time notices.
+
 ## What happens during an update
 
 ```mermaid

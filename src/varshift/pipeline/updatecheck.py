@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from ..errors import VarShiftError
-from ..updates import write_status
+from ..updates import waiting_items, write_status
 from .fetch import Fetcher
 from .manager import DataManager, load_catalog
 
@@ -20,16 +20,8 @@ def run(data_dir: Path) -> int:
         items = manager.check_updates()
     except VarShiftError:
         return 1
-    waiting = [
-        {
-            "artifact": item.artifact,
-            "title": catalog["artifacts"][item.artifact].get("title") or item.artifact,
-            "policy": item.policy,
-        }
-        for item in items
-        if item.changed and item.policy in ("auto", "approval")
-    ]
-    write_status(data_dir, waiting)
+    titles = {name: artifact.get("title") or name for name, artifact in catalog["artifacts"].items()}
+    write_status(data_dir, waiting_items(items, titles))
     return 0
 
 

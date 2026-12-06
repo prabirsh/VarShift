@@ -44,6 +44,18 @@ def duration_label(seconds: float) -> str:
     return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
 
 
+def size_text(size: int) -> str:
+    """A size as people read it: 3.2 GB, 412 MB, 4.7 MB, 58 KB."""
+    megabytes = size / 1024**2
+    if megabytes >= 1024:
+        return f"{megabytes / 1024:.1f} GB"
+    if megabytes >= 10:
+        return f"{megabytes:,.0f} MB"
+    if size >= 1000 * 1024:
+        return f"{megabytes:.1f} MB"
+    return f"{max(1, round(size / 1024))} KB"
+
+
 class _Progress:
     """Says how a long transfer is going, so that a slow one can't be taken for a stuck one."""
 

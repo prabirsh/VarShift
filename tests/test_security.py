@@ -73,6 +73,15 @@ class SourceRules(unittest.TestCase):
         for word in ("variant", "vcf", "annotate"):
             self.assertNotIn(word, check.lower())
 
+    def test_the_background_updater_has_a_fixed_command_line(self):
+        """The interpreter, the module, and the data folder: nothing from a query or an input file."""
+        text = (SRC / "updates.py").read_text(encoding="utf-8")
+        self.assertIn('[sys.executable, "-m", "varshift", "update", "background", f"data={data_dir}"]', text)
+        self.assertEqual(text.count("subprocess.Popen("), 1, "both starts go through one helper")
+        updater = (SRC / "pipeline" / "background.py").read_text(encoding="utf-8")
+        for word in ("vcf", "annotate"):
+            self.assertNotIn(word, updater.lower())
+
     def test_no_code_execution_calls(self):
         for path, tree in sources():
             for node in ast.walk(tree):

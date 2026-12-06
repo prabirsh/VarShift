@@ -25,7 +25,7 @@ from .session import Session
 from .store import DataStore
 from .suggest import Option, Question, apply_choice, option_texts, suggest, typo_note, typo_question
 from .term import SETTINGS, Terminal
-from .updates import check_in_background, clear_applied, notice_lines, read_status
+from .updates import check_in_background, clear_applied, event_lines, notice_lines, read_status, update_in_background
 from .vcf import looks_like_vcf
 
 log = logging.getLogger("varshift")
@@ -121,7 +121,10 @@ def _start(values: Values) -> int:
         mode=mode,
         setup=lambda: _setup(Values("setup")),
     )
-    return session.run()
+    code = session.run()
+    # The folder again: setup during the session may have chosen another.
+    update_in_background(resolve_data_dir(values.get("data")))
+    return code
 
 
 # annotate
@@ -187,6 +190,8 @@ def _annotate(values: Values) -> int:
         return 0
     finally:
         store.close()
+        # Only now, with the results written: anything new is fetched and built while you get on.
+        update_in_background(data_dir)
 
 
 _MODES = {"tumour": "tumour", "tumor": "tumour", "inherited": "inherited", "none": None}
@@ -563,6 +568,11 @@ def _update(values: Values) -> int:
     from .pipeline.manager import DataManager
 
     data_dir = resolve_data_dir(values.get("data"))
+    if values.has("background"):
+        # Started by updates.py after a run, with no one to answer: it records what happened instead.
+        from .pipeline import background
+
+        return background.run_background(data_dir)
     if not values.has("check"):
         _refuse_windows_drive(
             values, data_dir, "Run varshift update from PowerShell instead, which uses the same folder. varshift update check works here, as it changes nothing."
@@ -603,14 +613,9 @@ def _update(values: Values) -> int:
 
 
 def _size_text(size: int) -> str:
-    megabytes = size / 1024**2
-    if megabytes >= 1024:
-        return f"{megabytes / 1024:.1f} GB"
-    if megabytes >= 10:
-        return f"{megabytes:,.0f} MB"
-    if size >= 1000 * 1024:
-        return f"{megabytes:.1f} MB"
-    return f"{max(1, round(size / 1024))} KB"
+    from .pipeline.fetch import size_text
+
+    return size_text(size)
 
 
 def _download_text(items: list) -> str:
@@ -687,7 +692,11 @@ def _status(values: Values) -> int:
         print(f"Builds        {', '.join(manifest.get('builds', []))}")
         print(f"Last updated  {manifest.get('updated')}")
         print(f"Update check  {read_status(data_dir).get('checked_at', 'not run yet')}")
-        for line in notice_lines(data_dir, manifest):
+        # The one-time news stays for the next run; the list below has it anyway.
+        for line in notice_lines(data_dir, manifest, news=False):
+            print(line)
+        print()
+        for line in event_lines(data_dir):
             print(line)
         print(f"\n{'Database':24} {'Version':12} {'Updates':10} {'Size':>10}")
         for name, entry in sorted(manifest.get("files", {}).items()):
@@ -808,8 +817,8 @@ def _demo(values: Values) -> int:
 def _config(values: Values) -> int:
     # Every value is checked before any is saved, so a mistake changes nothing.
     updates, mode, color = values.get("updates"), values.get("mode"), values.get("color")
-    if updates is not None and updates not in ("on", "off"):
-        raise InputError("updates must be on or off")
+    if updates is not None and updates not in ("on", "check", "off"):
+        raise InputError("updates must be on, check or off")
     mode_word = _mode_named(mode) if mode is not None else None
     if color is not None and color.lower() not in SETTINGS:
         raise InputError(f"color must be auto, yes or no, not {color!r}")
@@ -828,7 +837,7 @@ def _config(values: Values) -> int:
         save_setting("color", color.lower())
     settings = load_settings()
     _print_data_folder(settings.get("data_dir"))
-    print(f"Quick update check     {settings.get('updates', 'on')}")
+    print(f"Updates                {settings.get('updates', 'on')}")
     print(f"Mode                   {settings.get('mode') or 'none'}")
     print(f"Colour                 {settings.get('color') or 'auto'}")
     return 0
