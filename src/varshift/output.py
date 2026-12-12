@@ -9,16 +9,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+try:
+    import fcntl  # lets a run see that another has its working file open; Windows tells by refusing to delete it
+except ImportError:
+    fcntl = None
+
 from . import __version__, xlsx
 from .advanced import flatten_advanced, output_columns
 from .errors import InputError
 from .flags import FLAG_HELP
+from .inputs import clean_text
 from .links import link_names
 from .report import HtmlCollector, write_html
 
@@ -192,10 +199,14 @@ def _guard_cell(value) -> str:
     """Stop a spreadsheet opening a TSV from running text as a formula, and keep rows intact."""
     if value is None:
         return ""
-    text = str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
-    if text.startswith(_FORMULA_START) or (text.startswith("-") and text[1:2].isalpha()):
+    text = clean_text(str(value)).replace("\t", " ").replace("\n", " ")
+    # A spreadsheet reads -1+1 as a formula too, and a formula can start a program; only a plain number may start with -.
+    if text.startswith(_FORMULA_START) or (text.startswith("-") and text != "-" and not _PLAIN_NUMBER.fullmatch(text)):
         return "'" + text
     return text
+
+
+_PLAIN_NUMBER = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 class _FileSink:
@@ -207,14 +218,104 @@ class _FileSink:
             raise InputError(f"{self.final_path} is a symbolic link; refusing to write through it")
         if self.final_path.exists() and not replace:
             raise InputError(f"{self.final_path} already exists; add the word replace to overwrite it")
+        self._made_folder = not self.final_path.parent.exists()
         self.final_path.parent.mkdir(parents=True, exist_ok=True)
         self.path = self.final_path.with_name(self.final_path.name + ".incomplete")
-        descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.close(descriptor)
+        self._claim = _claim(self.path, self.final_path)
         self.rows = 0
 
     def _finish(self) -> None:
+        if os.name == "nt":
+            self._let_go()  # Windows won't rename a file that is still open
         os.replace(self.path, self.final_path)
+        self._let_go()
+
+    def _let_go(self) -> None:
+        if self._claim is not None:
+            os.close(self._claim)
+            self._claim = None
+
+    def _release(self) -> None:
+        """Close whatever this sink holds open. Each kind of file knows its own."""
+        handle = getattr(self, "_handle", None)
+        if handle is not None:
+            handle.close()
+
+    def _leftovers(self) -> list[Path]:
+        return [self.path]
+
+    def abandon(self) -> None:
+        """Remove what a run that stopped with an error wrote. A file it was to replace stays as it was."""
+        self._release()
+        self._let_go()
+        for path in self._leftovers():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if self._made_folder:
+            _remove_if_empty(self.final_path.parent)
+
+
+def _claim(path: Path, final: Path) -> int:
+    """Make the working file for this run alone, and return a descriptor that keeps it so until the run ends.
+
+    A file left by a stopped run is replaced. One that another run is still writing is refused,
+    rather than both writing into it. A link planted under the name is removed, never followed.
+    """
+    busy = InputError(f"another VarShift run is writing {final}; wait for it to finish, or choose another out=")
+    for _ in range(3):
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if _in_use(path):
+                raise busy from None
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except PermissionError:
+                raise busy from None  # on Windows, still open in the run writing it
+            continue
+        if fcntl is not None:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(descriptor)
+                raise busy from None
+        return descriptor
+    raise busy
+
+
+def _in_use(path: Path) -> bool:
+    """Whether another run holds this working file. Windows tells by refusing to delete it instead."""
+    if fcntl is None or path.is_symlink() or not path.is_file():
+        return False
+    try:
+        probe = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return False
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(probe)
+    return False
+
+
+def _create_private(path: Path):
+    """A new file only this user can read, for a run that already holds its claim: whatever is there goes first."""
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    return os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+
+
+def _remove_if_empty(folder: Path) -> None:
+    try:
+        folder.rmdir()
+    except OSError:
+        pass  # something else is in it, so it isn't only ours
 
 
 class TsvSink(_FileSink):
@@ -327,13 +428,20 @@ class ExcelSink(_FileSink):
                 self._links_left_out += 1
                 continue
             if self._links_spool is None:
-                descriptor = os.open(self._links_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                self._links_spool = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+                self._links_spool = _create_private(self._links_path)
             label = LINK_LABELS.get(link.get("label"), link.get("label"))
             values = [self.rows, row.get("input"), row.get("gene"), row.get("hgvs_c"), row.get("hgvs_p"), link.get("name"), link.get("url"), label, link.get("note")]
             self._links_spool.write(json.dumps(values, ensure_ascii=False) + "\n")
             self._link_rows += 1
             self._link_urls += 1 if link.get("url") else 0
+
+    def _release(self) -> None:
+        self._book.abort()
+        if self._links_spool is not None:
+            self._links_spool.close()
+
+    def _leftovers(self) -> list[Path]:
+        return [self.path, self._links_path]
 
     def _write_links(self) -> None:
         book = self._book
@@ -469,11 +577,20 @@ class ReportFolder:
 
     def __init__(self, folder: str | Path, context: ReportContext, replace: bool = False):
         self.folder = Path(folder)
-        self.sinks = [
-            HtmlSink(self.folder / "report.html", context, replace),
-            ExcelSink(self.folder / "results.xlsx", context, replace),
-            TsvSink(self.folder / "results.tsv", context, replace),
-        ]
+        self._made_folder = not self.folder.exists()
+        self.sinks = []
+        try:
+            for kind, name in ((HtmlSink, "report.html"), (ExcelSink, "results.xlsx"), (TsvSink, "results.tsv")):
+                self.sinks.append(kind(self.folder / name, context, replace))
+        except BaseException:
+            self.abandon()  # results.xlsx existing must not leave report.html.incomplete behind
+            raise
+
+    def abandon(self) -> None:
+        for sink in self.sinks:
+            sink.abandon()
+        if self._made_folder:
+            _remove_if_empty(self.folder)
 
     def write(self, record: dict, prefix: dict | None = None) -> None:
         for sink in self.sinks:

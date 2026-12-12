@@ -6,7 +6,6 @@ memory until they are saved, and nothing about a query is written to disk unless
 
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -21,7 +20,7 @@ from .errors import DataError, InputError, ReferenceMismatch, ResolveError, VarS
 from .examples import MENU_KINDS, menu_lines, render_examples
 from .output import ReportContext, ReportFolder, default_folder, format_of, open_file_sink, render_card
 from .pipeline.demo import build_demo_store, find_demo_dir
-from .store import MANIFEST, DataStore
+from .store import MANIFEST, DataStore, read_manifest
 from .suggest import apply_choice, suggest, typo_question
 from .vcf import looks_like_vcf
 
@@ -125,8 +124,8 @@ class Session:
         if self.told_new_data or self.demo:
             return
         try:
-            now = json.loads((self.store.data_dir / MANIFEST).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            now = read_manifest(self.store.data_dir / MANIFEST)
+        except (OSError, DataError):
             return
         if _in_use(now) != _in_use(self.store.manifest):
             self.told_new_data = True

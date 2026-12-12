@@ -195,7 +195,7 @@ Excel can hold at most 1,048,576 rows and 65,000 clickable links per sheet. Past
 | COSMIC gene fusions | `cosmic_fusion_partners` |
 | OMIM | `omim_phenotypes` |
 
-A file being written is named `results.tsv.incomplete` until the run finishes, so a stopped run can't be mistaken for a finished one.
+A file being written is named `results.tsv.incomplete` until the run finishes, so a stopped run can't be mistaken for a finished one. If VarShift stops the run with an error, it removes the `.incomplete` files itself, and a file it was to replace stays as it was. A run you stop with Ctrl+C keeps them. `out=` can't name the input file, and an ending VarShift doesn't write, such as `.csv`, is refused: use `.tsv`, which Excel opens too. Two runs writing the same file at once are not allowed: the second is refused until the first finishes.
 
 ## Review priority
 

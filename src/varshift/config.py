@@ -18,11 +18,18 @@ def _config_file() -> Path:
     return root / "varshift" / "config.json"
 
 
+# The kind each saved setting must have. One of another kind, from a hand edit, reads as not saved.
+_SETTING_KINDS = {"data_dir": str, "updates": str, "mode": str, "color": str, "autoupdate": dict}
+
+
 def load_settings() -> dict:
     try:
-        return json.loads(_config_file().read_text(encoding="utf-8"))
+        settings = json.loads(_config_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if not isinstance(settings, dict):
+        return {}
+    return {name: value for name, value in settings.items() if isinstance(value, _SETTING_KINDS.get(name, object))}
 
 
 def save_setting(name: str, value) -> None:

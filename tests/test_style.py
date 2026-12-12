@@ -8,8 +8,9 @@ SKIP_FOLDERS = {".git", "__pycache__", "fixtures", "sources", "demo_output", "bu
 TEXT_SUFFIXES = {".py", ".md", ".sh", ".ps1", ".bat", ".yml", ".yaml", ".toml", ".cff", ".json", ".html", ".svg", ".txt", ".vcf", ""}
 DOUBLE_HYPHEN = "-" * 2
 LONG_DASHES = (chr(0x2013), chr(0x2014))
-# Google's public bucket for gnomAD really is named this way, so a download address can't avoid it.
-ALLOWED = "gcp-public-data" + DOUBLE_HYPHEN + "gnomad"
+# Names that really are spelled this way: Google's public bucket for gnomAD, and wsl.exe's option for
+# the folder to start in, which the schedule needs. Only these exact strings are let through.
+ALLOWED = ("gcp-public-data" + DOUBLE_HYPHEN + "gnomad", '"' + DOUBLE_HYPHEN + 'cd"')
 
 
 def package_files():
@@ -31,7 +32,9 @@ class Text(unittest.TestCase):
         found = []
         for path in package_files():
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if DOUBLE_HYPHEN in line.replace(ALLOWED, ""):
+                for allowed in ALLOWED:
+                    line = line.replace(allowed, "")
+                if DOUBLE_HYPHEN in line:
                     found.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()[:80]}")
         self.assertEqual(found, [])
 

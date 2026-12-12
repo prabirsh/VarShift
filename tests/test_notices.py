@@ -98,7 +98,8 @@ class OnceOnly(Notices):
         self.assertEqual(self.notices(), [])
 
     def test_a_damaged_event_is_left_out(self):
-        good = {"id": "a", "seen": False, "kind": "failed", "time": NOON, "artifact": "civic", "title": "CIViC", "reason": "timed out"}
+        # stamp(1), not NOON: event_lines keeps only the last 30 days, and NOON is a fixed date.
+        good = {"id": "a", "seen": False, "kind": "failed", "time": stamp(1), "artifact": "civic", "title": "CIViC", "reason": "timed out"}
         damaged = [{**good, "id": "b", "time": "last Tuesday"}, {**good, "id": "c", "kind": "switched"}, {"kind": "failed"}, "text", {**good, "id": "d", "kind": "switched", "updates": [{"artifact": "civic"}]}]
         (self.data / updates.EVENTS_FILE).write_text(json.dumps({"events": [*damaged, good]}), encoding="utf-8")
         self.assertEqual(self.notices(), ["The background update of CIViC failed: timed out. It will try again tomorrow."])

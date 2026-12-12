@@ -159,8 +159,11 @@ class Fetcher:
                 with self._request(url, method="HEAD") as response:
                     return _remote_info(url, response)
             except urllib.error.HTTPError as exc:
+                exc.close()
                 if exc.code in (403, 405, 501):
                     return self._head_by_range(url)
+                if _permanent(exc):
+                    raise SetupError(_refused(url, exc)) from exc
                 if attempt == self.attempts:
                     raise SetupError(f"cannot reach {url}: {exc}") from exc
                 self._wait(attempt)
@@ -179,7 +182,8 @@ class Fetcher:
                 info.size = int(total) if total.isdigit() else None
                 return info
         except _TRANSIENT as exc:
-            raise SetupError(f"cannot reach {url}: {exc}") from exc
+            _close(exc)
+            raise SetupError(_refused(url, exc) if _permanent(exc) else f"cannot reach {url}: {exc}") from exc
 
     def read_text(self, url: str, max_bytes: int = 4 * 1024 * 1024) -> str:
         for attempt in range(1, self.attempts + 1):
@@ -190,6 +194,9 @@ class Fetcher:
                     raise SetupError(f"{url} is larger than expected")
                 return body.decode("utf-8", "replace")
             except _TRANSIENT as exc:
+                _close(exc)
+                if _permanent(exc):
+                    raise SetupError(_refused(url, exc)) from exc
                 if attempt == self.attempts:
                     raise SetupError(f"cannot read {url}: {exc}") from exc
                 self._wait(attempt)
@@ -241,8 +248,11 @@ class Fetcher:
                 if remote.size is None or written >= remote.size:
                     break
             except (*_TRANSIENT, OSError) as exc:
+                _close(exc)
                 if isinstance(exc, urllib.error.HTTPError) and exc.code == 416:
                     partial.unlink(missing_ok=True)
+                elif _permanent(exc):
+                    raise SetupError(_refused(url, exc)) from exc
                 if attempt == self.attempts:
                     raise SetupError(f"download of {url} failed after {self.attempts} tries: {exc}") from exc
                 log.warning("download interrupted (%s); retrying", exc)
@@ -312,6 +322,9 @@ class ResumingStream(io.RawIOBase):
                 count = self._response.readinto(buffer)
                 self._failures = 0
             except (*_TRANSIENT, OSError) as exc:
+                _close(exc)
+                if _permanent(exc):
+                    raise SetupError(_refused(self.remote.url, exc)) from exc
                 self._failures += 1
                 self._close_response()
                 if self._failures >= self._fetcher.attempts:
@@ -363,6 +376,24 @@ class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         self._check(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _permanent(exc: BaseException) -> bool:
+    """An HTTP answer that asking again won't change: the file isn't there, or isn't ours to fetch."""
+    return isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code not in (408, 416, 425, 429)
+
+
+def _refused(url: str, exc: urllib.error.HTTPError) -> str:
+    return (
+        f"{url} answered HTTP {exc.code} ({exc.reason}), which won't change by asking again, so VarShift stopped trying. "
+        "The source may have moved; a newer VarShift may know where"
+    )
+
+
+def _close(exc: BaseException) -> None:
+    """An HTTP error holds the server's answer open until closed."""
+    if isinstance(exc, urllib.error.HTTPError):
+        exc.close()
 
 
 def _remote_info(url: str, response) -> RemoteInfo:

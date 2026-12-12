@@ -15,6 +15,21 @@ from .hgvs import DnaChange, ProteinChange, parse_dna_change, parse_protein_chan
 
 MAX_INPUT_LENGTH = 2000
 
+# Characters no variant description needs, which a terminal or editor acts on or hides: the C0 and
+# C1 controls (they move the cursor, clear the screen or retitle the window) and the marks that
+# reverse the direction of text, which can make one variant look like another. Tab and line feed
+# stay, since lists and pasted text use them. Each of the others becomes the replacement character,
+# so the input still shows that something was there.
+_HIDDEN = dict.fromkeys(
+    [*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0x7F, *range(0x80, 0xA0), 0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)],
+    "\ufffd",
+)
+
+
+def clean_text(text: str) -> str:
+    """Text from outside (a command line, a typed answer, a list or a VCF) with nothing a screen would act on."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").translate(_HIDDEN)
+
 _TX = r"(?:NM|NR|XM|XR|ENST)_?\d+(?:\.\d+)?"
 _GENE = r"[A-Za-z][A-Za-z0-9_.\-]{0,30}"
 _CONTIG = r"(?:chr)?(?:[0-9]{1,2}|X|Y|M|MT)"

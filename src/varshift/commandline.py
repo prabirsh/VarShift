@@ -11,6 +11,7 @@ import difflib
 from dataclasses import dataclass, field
 
 from .errors import InputError
+from .inputs import clean_text
 
 
 @dataclass(frozen=True)
@@ -145,11 +146,12 @@ COMMANDS: dict[str, Command] = {
         "Show or change settings",
         options={
             "updates": "on, check or off: on fetches and builds new versions in the background after a run; check only tells you",
+            "autoupdate": "weekly, daily or off: also update on a schedule, even when you don't run VarShift",
             "data": "the data folder to use from now on",
             "mode": "tumour, inherited or none: the mode annotate uses when mode= isn't given",
             "color": "auto, yes or no: colour on the screen when color= isn't given",
         },
-        examples=("varshift config mode=tumour", "varshift config color=no"),
+        examples=("varshift config mode=tumour", "varshift config color=no", "varshift config autoupdate=weekly"),
     ),
     "help": Command("Show help for a command", "COMMAND", "the command to explain"),
     "version": Command("Show the version"),
@@ -179,6 +181,8 @@ class Values:
 def parse(argv: list[str]) -> Values:
     if not argv:
         return Values("help")
+    # Text pasted from an email or a paper can carry characters a screen acts on; none belongs in a command.
+    argv = [clean_text(token) for token in argv]
     first = argv[0].lstrip("-").lower()
     if first in ("h", "help"):
         values = Values("help")
@@ -203,14 +207,14 @@ def parse(argv: list[str]) -> Values:
         key, equals, value = word.partition("=")
         key = key.lower()
         if equals and key in command.options:
-            values.options[key] = value
+            _set_option(values, key, value)
         elif not equals and key in command.flags:
             values.flags.add(key)
         elif word != token and not equals and key in command.options:
             # Dashed habit: -build hg19 as well as build=hg19.
             if index >= len(tokens):
                 raise InputError(f"{key} needs a value, as in {key}=VALUE")
-            values.options[key] = tokens[index]
+            _set_option(values, key, tokens[index])
             index += 1
         elif command.positional and values.positional is None:
             values.positional = token
@@ -224,7 +228,14 @@ def parse(argv: list[str]) -> Values:
 
 def _suggest(word: str, choices) -> str:
     close = difflib.get_close_matches(word, list(choices), n=1, cutoff=0.6)
-    return f"; did you mean {close[0]}?" if close else ""
+    return f" (did you mean {close[0]}?)" if close else ""
+
+
+def _set_option(values: Values, key: str, value: str) -> None:
+    """build=hg19 build=hg38 is a slip, and quietly keeping the last could annotate on the wrong build."""
+    if key in values.options and values.options[key] != value:
+        raise InputError(f"{key}= is given twice, as {values.options[key]!r} and {value!r}; give it once")
+    values.options[key] = value
 
 
 def render_help(name: str | None = None) -> str:

@@ -27,10 +27,11 @@ from .. import __version__
 from ..builds import BUILDS, primary_contigs
 from ..errors import DataError, SetupError
 from ..genome import Genome, open_build_genome
-from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file
+from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file, read_manifest
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
 from . import advanced_builders, builders, changes
 from .fetch import CHUNK, Fetcher, RemoteInfo, duration_label, md5_from_list
+from .lock import DataLock, LockHeld
 
 log = logging.getLogger("varshift.data")
 
@@ -104,51 +105,6 @@ def download_total(items: list[UpdateItem]) -> tuple[int, bool]:
     return sum(size for size in sizes.values() if size), all(sizes.values())
 
 
-class LockHeld(SetupError):
-    """Another setup or update is working in the data folder."""
-
-
-class _Lock:
-    """One setup or update at a time per data folder."""
-
-    def __init__(self, path: Path):
-        self.path = path
-
-    def __enter__(self):
-        try:
-            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            if self._stale():
-                self.path.unlink(missing_ok=True)
-                descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            else:
-                raise LockHeld(f"another setup or update is running in this data folder ({self.path})") from None
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(str(os.getpid()))
-        return self
-
-    def _stale(self) -> bool:
-        try:
-            pid = int(self.path.read_text().strip())
-        except (OSError, ValueError):
-            return True
-        return not _process_alive(pid) or time.time() - self.path.stat().st_mtime > 3 * 86400
-
-    def __exit__(self, *exc):
-        self.path.unlink(missing_ok=True)
-
-
-def _process_alive(pid: int) -> bool:
-    if os.name == "nt":
-        # On Windows os.kill(pid, 0) would send a console Ctrl+C rather than test the process.
-        import ctypes
-
-        query_limited_information = 0x1000
-        handle = ctypes.windll.kernel32.OpenProcess(query_limited_information, False, pid)
-        if not handle:
-            return False
-        ctypes.windll.kernel32.CloseHandle(handle)
-        return True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -168,8 +124,9 @@ class DataManager:
     # manifest
     def load_manifest(self) -> dict:
         if self.manifest_path.is_file():
-            with open(self.manifest_path, encoding="utf-8") as handle:
-                return json.load(handle)
+            manifest = read_manifest(self.manifest_path)
+            manifest.setdefault("files", {})
+            return manifest
         return {"schema": SCHEMA_VERSION, "builds": [], "created": utc_now(), "files": {}}
 
     def _save_manifest(self, manifest: dict) -> None:
@@ -210,7 +167,12 @@ class DataManager:
         return order
 
     def _artifact_paths(self, name: str, entry: dict | None = None) -> list[Path]:
-        """The files of an artifact. Given its manifest entry, a database is the file the entry names."""
+        """The files of an artifact. Given its manifest entry, a database is the file the entry names.
+
+        A database this version doesn't know, as in a folder a newer VarShift updated, is taken to be one database file.
+        """
+        if name not in self.catalog["artifacts"]:
+            return [db_path(self.data_dir, name, entry)]
         kind = self.catalog["artifacts"][name]["kind"]
         if kind == "genome":
             build = self.catalog["artifacts"][name]["build"]
@@ -476,7 +438,7 @@ class DataManager:
             os.replace(source, target)
             if os.name != "nt":
                 target.chmod(0o444 if target.suffix in (".sqlite", ".bw") else 0o644)
-        entry["files"] = {t.name: {"size": t.stat().st_size, "sha256": _sha256(t)} for t in targets}
+        entry["files"] = {t.name: {"size": t.stat().st_size, "sha256": sha256_of(t)} for t in targets}
         return entry
 
     def _switch(self, manifest: dict, name: str, entry: dict, run: str | None = None) -> None:
@@ -518,7 +480,7 @@ class DataManager:
     def setup(self, builds: list[str], options: dict | None = None, force: bool = False) -> list[dict]:
         options = options or {}
         self._prepare_folders()
-        with _Lock(self.data_dir / ".lock"):
+        with DataLock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
             manifest["builds"] = sorted(set(manifest.get("builds", [])) | set(builds))
             self._save_manifest(manifest)
@@ -559,7 +521,7 @@ class DataManager:
             if not Path(file).is_file():
                 raise SetupError(f"cannot find the file {file}")
         self._prepare_folders()
-        with _Lock(self.data_dir / ".lock"):
+        with DataLock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
             builds = manifest.get("builds", [])
             if not builds:
@@ -582,7 +544,7 @@ class DataManager:
         database = get_database(name)
         if database is None or database.access == ALIAS:
             raise SetupError(f"{name} is not an advanced database you can remove; see: varshift databases")
-        with _Lock(self.data_dir / ".lock"):
+        with DataLock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
             gone = []
             for artifact in list(manifest.get("files", {})):
@@ -676,7 +638,7 @@ class DataManager:
         options = options or {}
         hold = hold or {}
         self._prepare_folders()
-        with _Lock(self.data_dir / ".lock"):
+        with DataLock(self.data_dir / ".lock"):
             items = self.check_updates()
             manifest = self.load_manifest()
             run = _run_stamp(manifest)
@@ -848,7 +810,7 @@ class DataManager:
         The manifest points back to the earlier files, which were kept beside the new ones, so no
         file moves. Folders updated by earlier versions of VarShift go back to their snapshots.
         """
-        with _Lock(self.data_dir / ".lock"):
+        with DataLock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
             runs = manifest.get("updates", [])
             stamps = [run["stamp"] for run in runs]
@@ -991,7 +953,10 @@ class DataManager:
                 recorded = entry.get("files", {}).get(target.name, {})
                 if not target.is_file():
                     results.append((target.name, False, "missing"))
-                elif _sha256(target) != recorded.get("sha256"):
+                elif not recorded.get("sha256"):
+                    # Nothing to compare with: data built by an older VarShift. Not a fault in the file.
+                    results.append((target.name, True, "no checksum was recorded for it"))
+                elif sha256_of(target) != recorded.get("sha256"):
                     results.append((target.name, False, "checksum differs from the one recorded at build"))
                 else:
                     results.append((target.name, True, "ok"))
@@ -1082,7 +1047,7 @@ def _gzip_text(raw: io.RawIOBase) -> io.TextIOBase:
     return gzip.open(buffered, "rt", encoding="utf-8", errors="replace", newline="\n")
 
 
-def _sha256(path: Path) -> str:
+def sha256_of(path: Path) -> str:
     import hashlib
 
     digest = hashlib.sha256()

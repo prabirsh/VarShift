@@ -40,6 +40,70 @@ def named_file(data_dir: Path, folder: str, fixed: str, entry: dict | None) -> P
     return Path(data_dir) / folder / named
 
 
+def read_manifest(path: Path) -> dict:
+    """The manifest, checked for the shape every reader relies on.
+
+    VarShift writes it whole, so damage means a full disk, a copy cut short or a hand edit. Each
+    reader would otherwise fail on it in its own way; this says once, plainly, what to do.
+    """
+    path = Path(path)
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        problem = _manifest_problem(manifest)
+    except UnicodeDecodeError:
+        problem = "it isn't text"
+    except json.JSONDecodeError as exc:
+        problem = f"it isn't valid JSON at line {exc.lineno}, column {exc.colno}"
+    if problem:
+        raise DataError(
+            f"{path} is damaged ({problem}), so VarShift can't tell what is installed. To rebuild it, rename it to "
+            f"{MANIFEST_DAMAGED} and run: varshift setup data={path.parent}"
+        )
+    return manifest
+
+
+MANIFEST_DAMAGED = "manifest.damaged.json"
+
+
+def _manifest_problem(manifest) -> str | None:
+    if not isinstance(manifest, dict):
+        return "it isn't a table of entries"
+    files = manifest.get("files", {})
+    if not isinstance(files, dict):
+        return "files isn't a table"
+    for name, entry in files.items():
+        if not isinstance(entry, dict):
+            return f"the entry for {name} is empty"
+        for key, kind in (("history", list), ("files", dict), ("sources", dict), ("source", dict)):
+            if entry.get(key) is not None and not isinstance(entry[key], kind):
+                return f"{key} of {name} is the wrong kind"
+        if not all(isinstance(old, dict) for old in entry.get("history") or []):
+            return f"history of {name} holds something that isn't an entry"
+        if not all(isinstance(record, dict) for record in (entry.get("files") or {}).values()):
+            return f"the file list of {name} holds something that isn't a file record"
+    for key in ("prepared", "rolled_back"):
+        table = manifest.get(key, {})
+        if not isinstance(table, dict) or not all(isinstance(value, dict) for value in table.values()):
+            return f"{key} isn't a table of entries"
+    updates = manifest.get("updates", [])
+    if not isinstance(updates, list) or not all(_is_run(run) for run in updates):
+        return "updates isn't a list of runs, each with a stamp and the databases it changed"
+    builds = manifest.get("builds", [])
+    if not isinstance(builds, list) or not all(isinstance(build, str) for build in builds):
+        return "builds isn't a list of build names"
+    return None
+
+
+def _is_run(run) -> bool:
+    """An update as rollback reads it: its stamp, and a list of the databases it changed."""
+    return (
+        isinstance(run, dict)
+        and isinstance(run.get("stamp"), str)
+        and isinstance(run.get("artifacts"), list)
+        and all(isinstance(name, str) for name in run["artifacts"])
+    )
+
+
 def db_path(data_dir: Path, name: str, entry: dict | None = None) -> Path:
     return named_file(data_dir, DB_DIR, f"{name}.sqlite", entry)
 
@@ -144,8 +208,7 @@ class DataStore:
                 f"no VarShift data in {self.data_dir}; to set it up: varshift setup data={self.data_dir}. "
                 "To try VarShift first, with no download: varshift demo"
             )
-        with open(path, encoding="utf-8") as handle:
-            self.manifest = json.load(handle)
+        self.manifest = read_manifest(path)
         if self.manifest.get("schema") != SCHEMA_VERSION:
             raise DataError(
                 f"data in {self.data_dir} uses layout {self.manifest.get('schema')}, "

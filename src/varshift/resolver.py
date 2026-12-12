@@ -324,9 +324,14 @@ def _apply_on_transcript(genome: Genome, tx: Transcript, dna: DnaChange) -> Vari
     try:
         return _apply_forward(genome, tx.contig, low, high + 1, forward)
     except ReferenceMismatch as exc:
-        # Say what the transcript has, on its own strand, so the c. name can be corrected.
+        # Say what the transcript has, on its own strand, so the c. name can be corrected. The genome
+        # bases alone read backwards for a gene on the minus strand, such as BRAF.
         found = exc.found if tx.strand > 0 else reverse_complement(exc.found)
-        raise ReferenceMismatch(str(exc), expected=dna.ref, found=found, position=str(dna.first), transcript=tx.accession) from exc
+        prefix = "c." if tx.coding else "n."
+        message = f"{tx.accession} has {found[:24]} at {prefix}{dna.first}, not {dna.ref[:24]}"
+        if tx.strand < 0:
+            message += f" (the gene reads on the minus strand; {exc})"
+        raise ReferenceMismatch(message, expected=dna.ref, found=found, position=str(dna.first), transcript=tx.accession) from exc
 
 
 def _crosses_junction(tx: Transcript, dna: DnaChange, g_first: int, g_last: int) -> bool:

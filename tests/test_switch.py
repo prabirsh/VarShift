@@ -19,7 +19,7 @@ from varshift.errors import DataError
 from varshift.pipeline import manager as manager_module
 from varshift.pipeline.demo import build_demo_store
 from varshift.pipeline.fetch import Fetcher
-from varshift.pipeline.manager import DataManager, _sha256
+from varshift.pipeline.manager import DataManager, sha256_of
 from varshift.store import DB_DIR, MANIFEST, DataStore, db_path
 
 VERSIONED = "clinvar.hg19.2026-11-08.sqlite"
@@ -70,7 +70,7 @@ class NamedFiles(unittest.TestCase):
         if record:
             manifest = json.loads((self.data / MANIFEST).read_text(encoding="utf-8"))
             manifest["files"][name]["file"] = new_name
-            manifest["files"][name]["files"] = {new_name: {"size": new.stat().st_size, "sha256": _sha256(new)}}
+            manifest["files"][name]["files"] = {new_name: {"size": new.stat().st_size, "sha256": sha256_of(new)}}
             (self.data / MANIFEST).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return new
 
@@ -342,7 +342,7 @@ class Switching(OnACopy):
         older_rows = connection.execute("SELECT count(*) FROM clinvar").fetchone()[0]
         connection.close()
         legacy = {key: value for key, value in current.items() if key not in ("file", "history")}
-        legacy["files"] = {saved.name: {"size": saved.stat().st_size, "sha256": _sha256(saved)}}
+        legacy["files"] = {saved.name: {"size": saved.stat().st_size, "sha256": sha256_of(saved)}}
         (folder / "entries.json").write_text(json.dumps({"clinvar.hg19": legacy}), encoding="utf-8")
 
         self.assertEqual(self.manager.rollback(), ["clinvar.hg19"])

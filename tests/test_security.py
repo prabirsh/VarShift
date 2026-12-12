@@ -47,10 +47,18 @@ class SourceRules(unittest.TestCase):
             bad = {name for name in imports_of(tree) if name.split(".")[0] in FORBIDDEN_MODULES}
             self.assertFalse(bad, f"{path.name} imports {bad}")
 
-    def test_only_the_update_check_and_the_windows_root_request_start_a_process(self):
+    def test_only_the_update_starts_the_windows_root_request_and_the_schedule_start_a_process(self):
         for path, tree in sources():
-            if path.name not in ("updates.py", "fetch.py"):
+            if path.name not in ("updates.py", "fetch.py", "schedule.py"):
                 self.assertNotIn("subprocess", {name.split(".")[0] for name in imports_of(tree)}, path.name)
+
+    def test_the_schedule_starts_only_schtasks_and_crontab(self):
+        """One call, behind a check of the program; wsl.exe is only what a Windows task runs."""
+        text = (SRC / "schedule.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count("subprocess.run("), 1)
+        self.assertEqual(text.count("subprocess.Popen("), 0)
+        self.assertIn('PROGRAMS = ("schtasks.exe", "crontab")', text)
+        self.assertIn("if command[0] not in PROGRAMS:", text)
 
     def test_the_windows_root_request_has_a_fixed_command_line(self):
         """curl.exe from System32 is given only the host of a download that has already passed the allow-list."""

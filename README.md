@@ -186,16 +186,17 @@ varshift explain "BRAF V600E" build=hg19
 
 ## Keeping data current
 
-A notice appears by itself when something newer exists. Reading it is one small file, and the check runs apart from annotation, sending nothing about your variants.
+A notice appears by itself when something newer exists. Reading it is one small file, and the check runs apart from annotation, sending nothing about your variants. Once a run has finished, the background updater fetches and builds the new data at low priority, and the next run uses it; `varshift config updates=check` makes it wait for you instead.
 
 ```bash
 varshift update check
 varshift update
 varshift changes
 varshift rollback
+varshift config autoupdate=weekly
 ```
 
-New data is built beside the current data, tested with known variants, and only then switched in. `varshift changes` then lists what changed, including every ClinVar variant reclassified. Transcript updates can change names, so they wait for your approval. [Details, and how to schedule it](docs/updates.md).
+New data is built beside the current data, tested with known variants, and only then switched in. `varshift changes` then lists what changed, including every ClinVar variant reclassified. Transcript updates can change names, so they wait for your approval. `autoupdate=weekly` also updates on a schedule, in Task Scheduler on Windows and WSL or your crontab elsewhere, even in weeks you don't run VarShift. [Details](docs/updates.md).
 
 ## Benchmarks and requirements
 
@@ -256,7 +257,7 @@ Not covered: CNVs and structural variant calling, and effects on mitochondrial t
 | `varshift status`, `varshift doctor` | What is installed, and a check of this computer |
 | `varshift explain INPUT` | Show each step, file and query |
 | `varshift selftest`, `varshift validate`, `varshift benchmark` | Known variants, accuracy, and speed |
-| `varshift demo`, `varshift config`, `varshift help` | Demo with no download, settings (data folder, mode, colour, the update check), and help |
+| `varshift demo`, `varshift config`, `varshift help` | Demo with no download, settings (data folder, mode, colour, updates), and help |
 
 ## Security and privacy
 

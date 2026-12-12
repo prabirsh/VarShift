@@ -126,4 +126,4 @@ The reference is not in SQLite. It is a plain FASTA file opened as a memory map,
 
 ## The update notice
 
-Before annotating, VarShift reads one small file, `update_status.json`, in the data folder. That takes no measurable time and uses no network. If the saved answer is over a day old, a separate background process asks each source whether its file changed, and saves the answer for next time. Annotation doesn't wait for it. See [updates.md](updates.md).
+Before annotating, VarShift reads one small file, `update_status.json`, in the data folder. That takes no measurable time and uses no network. If the saved answer is over a day old, a separate background process asks each source whether its file changed, and saves the answer for next time. Annotation doesn't wait for it. When that answer names a new release, the background updater starts once annotation has finished, and a run already going keeps the files it opened. See [updates.md](updates.md).

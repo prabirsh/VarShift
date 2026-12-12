@@ -32,11 +32,14 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `session.py` | The guided start: queries, choices, and saving the answers seen |
 | `examples.py` | Every accepted way to write a variant, each with an example that a test annotates |
 | `config.py` | Saved settings, and where the data folder is |
-| `updates.py` | The quick notice when a newer database exists. **The only module that starts a process of its own for this check**, and it takes no input about variants |
+| `schedule.py` | `config autoupdate=`: registers, removes and describes the scheduled update. Starts only `schtasks.exe` or `crontab` |
+| `updates.py` | The quick notice when a newer database exists, and what background updates did. **The only module that starts a process of its own, for the check and the background updater**, each with fixed arguments and no input about variants |
 | `explain.py` | Print each step, file and query for one variant |
 | `pipeline/fetch.py` | Downloads. **The only module that opens a network connection** |
 | `pipeline/builders.py`, `pipeline/advanced_builders.py` | Turn source files into databases |
 | `pipeline/updatecheck.py` | The background half of the update notice |
+| `pipeline/background.py` | The background updater: `varshift update background`, at low priority, recording what it did |
+| `pipeline/changes.py` | What an update changed, compared with the database in use |
 | `pipeline/benchmark.py` | Measure speed and memory on this computer |
 | `pipeline/manager.py` | First setup, updates, rollback, checksums |
 | `pipeline/selftest.py`, `data/known_variants.json` | Known variants, checked after setup and before each update |
@@ -60,7 +63,8 @@ varshift-data/
     dbsnp.hg19.sqlite, revel.hg38.sqlite, ...   only the advanced databases you added
   scores/                phyloP, if you added it, as the original bigWig files
   update_status.json     what the last update check found
-  reports/               a report of each setup and update
+  update_events.json     what background updates did, for the notice and varshift status
+  reports/               a report of each setup and update, and what each update changed
 ```
 
 One file per source and build means a weekly update replaces only what changed. A new version is written under a new name and switched in by saving the manifest, so a process already running keeps the file it opened, and an update never disturbs it.

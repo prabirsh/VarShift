@@ -12,6 +12,7 @@ from pathlib import Path
 from .annotate import Annotator
 from .builds import canonical_contig, parse_build
 from .errors import DataError, InputError, ReferenceMismatch, VarShiftError
+from .inputs import clean_text
 from .resolver import Candidate
 from .store import DataStore
 from .suggest import option_texts, suggest
@@ -160,10 +161,17 @@ def vcf_columns(path: Path) -> list[str]:
         return reader.header.columns + ["ALT_ORIGINAL"]
 
 
+def _text_encoding(path: Path) -> str:
+    """UTF-16 when the file starts with its byte-order mark, as Notepad can save it; otherwise UTF-8, with or without one."""
+    with open(path, "rb") as probe:
+        start = probe.read(2)
+    return "utf-16" if start in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+
+
 def annotate_list(annotator: Annotator, path: Path, writer, build: str | None, gene: str = "", mode: str | None = None) -> Counter:
     """One description per line. Blank lines and lines starting with # are skipped."""
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        stripped = ((number, line.strip()) for number, line in enumerate(handle, 1))
+    with open(path, encoding=_text_encoding(path), errors="replace") as handle:
+        stripped = ((number, clean_text(line).strip()) for number, line in enumerate(handle, 1))
         wanted = ((number, text) for number, text in stripped if text and not text.startswith("#"))
         return annotate_lines(annotator, wanted, writer, build, gene, mode)
 

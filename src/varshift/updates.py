@@ -28,7 +28,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import load_settings
-from .store import MANIFEST
+from .errors import DataError
+from .store import MANIFEST, read_manifest
 
 STATUS_FILE = "update_status.json"
 EVENTS_FILE = "update_events.json"
@@ -50,10 +51,16 @@ def status_path(data_dir: Path) -> Path:
 
 
 def read_status(data_dir: Path) -> dict:
+    """What the last check found. A damaged file reads as no check yet, so the next one replaces it."""
     try:
-        return json.loads(status_path(data_dir).read_text(encoding="utf-8"))
+        status = json.loads(status_path(data_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if not isinstance(status, dict):
+        return {}
+    if not isinstance(status.get("items", []), list):
+        status["items"] = []
+    return status
 
 
 def write_status(data_dir: Path, items: list[dict]) -> None:
@@ -355,10 +362,10 @@ def update_in_background(data_dir: Path) -> bool:
     """
     data_dir = Path(data_dir)
     try:
-        manifest = json.loads((data_dir / MANIFEST).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        manifest = read_manifest(data_dir / MANIFEST)
+    except (OSError, DataError):
         return False
-    if not isinstance(manifest, dict) or manifest.get("demo") or load_settings().get("updates", "on") != "on":
+    if manifest.get("demo") or load_settings().get("updates", "on") != "on":
         return False
     held = recent_failures(data_dir)
     items = read_status(data_dir).get("items", [])

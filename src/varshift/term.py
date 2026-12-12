@@ -10,6 +10,8 @@ import os
 import shutil
 import sys
 
+from .inputs import clean_text
+
 SETTINGS = ("auto", "yes", "no")
 MIN_WIDTH = 60
 MAX_WIDTH = 120
@@ -74,14 +76,14 @@ class Terminal:
             except ImportError:
                 pass
             try:
-                return input(prompt)
+                return clean_text(input(prompt))
             except EOFError:
                 return None
         self.write(prompt)
         line = self.stdin.readline()
         if not line:
             return None
-        return line.rstrip("\r\n")
+        return clean_text(line.rstrip("\r\n"))
 
     def choose(self, question: str, options: list[str], allow_all: bool = False) -> list[int] | None:
         """Numbered options. Returns the chosen positions from 0, or None when cancelled."""

@@ -183,8 +183,9 @@ class Running(test_switch.OnACopy):
         self.addCleanup(patcher.stop)
         self.handler.get_requests.clear()
 
-    def run_it(self) -> int:
-        with mock.patch.object(background, "lower_priority"):
+    def run_it(self, windows_drive: bool = False) -> int:
+        # Said outright, since the temporary folder is itself on a Windows drive when the tests run in WSL.
+        with mock.patch.object(background, "lower_priority"), mock.patch.object(background, "is_windows_mount", return_value=windows_drive):
             return background.run_background(self.copy, self.manager)
 
     def events(self) -> list[dict]:
@@ -265,9 +266,8 @@ class Running(test_switch.OnACopy):
 
     def test_a_windows_drive_seen_from_wsl_is_refused_once(self):
         self.serve_clinvar(1)
-        with mock.patch.object(background, "is_windows_mount", return_value=True):
-            self.assertEqual(self.run_it(), 1)
-            self.run_it()
+        self.assertEqual(self.run_it(windows_drive=True), 1)
+        self.run_it(windows_drive=True)
         self.assertEqual(self.handler.get_requests, [])
         self.assertEqual(len(self.events()), 1)
         self.assertEqual(
@@ -371,7 +371,10 @@ class FromTheCommands(test_switch.OnACopy):
         self.addCleanup(patcher.stop)
 
     def test_annotate_starts_it_after_the_run(self):
-        with mock.patch.object(cli, "update_in_background") as start, contextlib.redirect_stdout(io.StringIO()):
+        # The daily check is stopped too: this copy isn't demo data, so it would start a real check process.
+        with mock.patch.object(cli, "update_in_background") as start, \
+                mock.patch.object(cli, "check_in_background", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["annotate", "BRAF V600E", "build=hg19", f"data={self.copy}"]), 0)
         start.assert_called_once_with(self.copy.resolve())
 

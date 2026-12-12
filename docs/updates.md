@@ -18,14 +18,30 @@ It doesn't slow anything down:
 | Read the notice | Reads `update_status.json` from the data folder | No |
 | Annotate | As usual, using what is installed | No |
 | Check for news, at most once a day | A separate background process asks each source, using header requests (plus the folder listing for GENCODE and MANE), and saves the answer for next time | No: annotation doesn't wait for it |
+| Update, when the check found something | Once the run has finished, the background updater downloads, builds, tests and switches in the new data, at most once an hour | No: it starts after the run and returns at once |
 
-The check sends only an ordinary request for each public file. Nothing about your variants or files goes with it, and a test reads the source to check this. To turn it off:
+The check sends only an ordinary request for each public file. Nothing about your variants or files goes with it, and a test reads the source to check this. You choose how much happens on its own:
 
 ```bash
-varshift config updates=off
+varshift config updates=on       # the default: check daily, and update in the background
+varshift config updates=check    # check daily and tell you; update only when you run varshift update
+varshift config updates=off      # neither
 ```
 
 If no check has been possible and your data is over 30 days old, the notice says that instead.
+
+## The background updater
+
+With `updates=on`, once `varshift annotate` or the guided start has finished and the last check found a new release, VarShift starts `varshift update background` as a separate process, with no window, and returns at once. It does what `varshift update` does, unattended, at low priority: below normal and in background mode on Windows, `nice 19` elsewhere, so the computer stays as quick as before for everything else.
+
+- Automatic updates are switched in. A run already going, such as a guided start left open, finishes on the data it opened, and says once `New data was installed in the background; it will be used from your next session.`
+- Updates that need your approval, such as transcripts, are built and checked ahead and kept ready, so approving one takes seconds.
+- Before downloading, it checks there is room for the downloads and the new builds, with a tenth to spare. If there isn't, it says so once and tries again after a later run.
+- A setup or update already running in the folder wins: the updater stops at once and looks again next time.
+- A database whose update failed waits a day before it is tried again.
+- A release you went back from with `varshift rollback` is left alone. `varshift update` still applies it when you run it.
+- From WSL, a data folder on a Windows drive isn't updated, as with `varshift update`: the notice says once to update from PowerShell.
+- If it is stopped part way, by a restart or a closed laptop, the current data is untouched, and the next run uses the finished download again.
 
 What an update in the background did is told the same way. An update or a failure is told once:
 
@@ -107,52 +123,37 @@ A ClinVar classification is grouped as Pathogenic or Likely pathogenic, VUS, Ben
 | Once | Reference genomes, chain files | Not expected to change |
 | Your own file | COSMIC, Census, fusions, OMIM, SpliceAI, PrimateAI | They need your account, so VarShift can't fetch them. To update one, download the new release and run `varshift add` again |
 
-An update that waits for your approval can be built and checked ahead of time, beside the current data, which stays in use until you approve. `varshift update check` then lists it as `prepared`, and `varshift update approve=transcripts` switches to it in seconds, with nothing to download. If a newer release has come out since, approving builds that one ahead instead, and you approve again once it is ready.
+An update that waits for your approval is built and checked ahead of time by the background updater, beside the current data, which stays in use until you approve. `varshift update check` then lists it as `prepared`, and `varshift update approve=transcripts` switches to it in seconds, with nothing to download. If a newer release has come out since, approving builds that one ahead instead, and you approve again once it is ready.
 
 When you approve a transcript update, run `varshift validate` afterwards.
 
 ## Making it automatic
 
-### Windows, native install or WSL
+The background updater runs only after you use VarShift. To update on a schedule as well, even in weeks you don't run it:
 
-Cron inside WSL only runs while WSL is awake, so use Windows Task Scheduler. If the laptop was off at the scheduled time, Windows runs the task at the next chance. In **PowerShell**, from the `scripts\windows` folder of the repository:
-
-For a native Windows install:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\register-weekly-update.ps1 -DataDir C:\Users\YOU\varshift-data
+```bash
+varshift config autoupdate=weekly    # every Monday at 12:00
+varshift config autoupdate=daily     # every day at 12:00
+varshift config autoupdate=off       # remove it
 ```
 
-For a WSL install:
+This registers one job that runs `varshift update background` for your data folder, with the same low priority, lock and checks as after a run. Nothing is registered until you run it, because it changes your computer's schedule. It says what it registered, `varshift config` shows the choice, and `varshift status` shows the schedule and when an update last ran. It needs no administrator rights.
+
+| System | Where the job goes | A missed start |
+| - | - | - |
+| Windows | Task Scheduler, as `VarShift data update`, running `pythonw.exe` so no window opens | Runs as soon as possible after it, so a laptop that was off catches up. On battery it waits until you plug in |
+| WSL | Task Scheduler too, as `VarShift data update (WSL Ubuntu)`, which starts this distribution's Python through `wsl.exe`. A console window shows while it runs | The same |
+| Linux and other systems | One line in your crontab, marked `# VarShift data update` | Cron doesn't make it up. The updater after each run covers that |
+
+The job names the data folder, because a scheduled job doesn't see the `VARSHIFT_DATA` of your shell. Run the command again after you move the data. From WSL, a data folder on a Windows drive, such as `/mnt/i/varshift-data`, is refused: run `varshift config autoupdate=weekly` from PowerShell instead, which uses the same folder.
+
+Until now this was done with two scripts in `scripts/`, which still work for this release and will then be removed. If you registered the weekly task with `register-weekly-update.ps1`, remove it once you have run `varshift config autoupdate=weekly`, so updates don't run twice. From `scripts\windows`, in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\register-weekly-update.ps1 -DataDir /home/YOU/varshift-data -WslCommand /home/YOU/.local/bin/varshift
-```
-
-If WSL reads its data from a Windows drive, such as `/mnt/i/varshift-data`, register the native task with that folder's Windows path instead. From WSL, `varshift update` refuses a Windows drive, because building there is slow and can run out of memory.
-
-This runs every Sunday at 09:00. Change it with `-Day Monday -Time 20:00`, and use `-Distribution Ubuntu` if you have more than one WSL distribution. It needs no administrator rights.
-
-```powershell
-Start-ScheduledTask -TaskName 'VarShift weekly data update'
 powershell -ExecutionPolicy Bypass -File .\register-weekly-update.ps1 -Unregister
 ```
 
-The first line tries it now, and the second removes it.
-
-### Linux
-
-```bash
-crontab -e
-```
-
-Add this line, with your own paths:
-
-```text
-0 9 * * 0  /path/to/VarShift/scripts/weekly-update.sh /home/me/varshift-data /home/me/.local/bin/varshift
-```
-
-The script exits with a non-zero status when something failed, so your scheduler can show it. It writes a dated log to `reports/` in the data folder.
+On Linux, delete the `weekly-update.sh` line with `crontab -e`.
 
 ## Sources changing their layout
 

@@ -10,7 +10,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, schedule
 from .advanced import ACCEPT, ALIAS, DATABASES, DOWNLOAD, OWN_FILE, get_database
 from .annotate import Annotator
 from .answer import Answer, choice_table, decide, error_line, render_answer, render_choices, summary_line
@@ -152,13 +152,12 @@ def _annotate(values: Values) -> int:
         build, gene = values.get("build"), values.get("gene") or ""
         if looks_like_vcf(source):
             context.prefix = vcf_columns(Path(source))
+            workers = _worker_count(values, source)  # a bad workers= stops here, before any output starts
             sink = _sink_for_file(source, values, context)
-            counts = annotate_vcf(annotator, Path(source), sink, build, _worker_count(values, source), mode)
-            return _finish_file(sink, counts)
+            return _fill(sink, lambda: annotate_vcf(annotator, Path(source), sink, build, workers, mode))
         if Path(source).is_file():
             sink = _sink_for_file(source, values, context)
-            counts = annotate_list(annotator, Path(source), sink, build, gene, mode)
-            return _finish_file(sink, counts)
+            return _fill(sink, lambda: annotate_list(annotator, Path(source), sink, build, gene, mode))
         on_screen = not values.get("out") and (values.get("format") or "card") == "card"
         queries = split_queries(source)
         if len(queries) > 1 and on_screen:
@@ -166,8 +165,7 @@ def _annotate(values: Values) -> int:
         if len(queries) > 1:
             # Several queries are handled as a list file with these lines, so one failing doesn't stop the rest.
             sink = _sink_for_single(values, context)
-            counts = annotate_lines(annotator, enumerate(queries, 1), sink, build, gene, mode, label="query")
-            return _finish_file(sink, counts)
+            return _fill(sink, lambda: annotate_lines(annotator, enumerate(queries, 1), sink, build, gene, mode, label="query"))
         text = queries[0] if queries else source
         try:
             records = annotator.annotate_text(text, build, gene, mode)
@@ -340,10 +338,41 @@ def _worker_count(values: Values, source: str) -> int:
 def _sink_for_single(values: Values, context: ReportContext):
     out = values.get("out")
     if out:
+        _check_out(out)
         if format_of(out) is None:
             return ReportFolder(out, context, values.has("replace"))
         return open_file_sink(out, context, values.has("replace"))
     return ScreenSink(_screen_format(values), context)
+
+
+# Endings that name a kind of file, so out= with one of them was meant as a file, not as a folder.
+_FILE_ENDINGS = {".csv", ".xls", ".xlsm", ".ods", ".vcf", ".gz", ".bgz", ".pdf", ".doc", ".docx", ".htm", ".md", ".xml", ".zip"}
+
+
+def _check_out(out: str, source: str | None = None) -> None:
+    """Refuse an out= that would lose work or surprise: the input itself, or a file ending VarShift doesn't write."""
+    target = Path(out)
+    if source is not None and target.resolve() == Path(source).resolve():
+        raise InputError(f"out= names the input file {source}; choose another name, or the input would be overwritten")
+    if format_of(out) is None and target.suffix.lower() in _FILE_ENDINGS and not target.is_dir():
+        raise InputError(
+            f"VarShift can't write {target.suffix} files; use out=NAME.tsv (opens in Excel too), .xlsx, .html, .json or .jsonl, "
+            "or a folder name for all three reports"
+        )
+
+
+def _fill(sink, work) -> int:
+    """Run work into sink. If VarShift stops it with an error, the half-written files go too.
+
+    A run stopped with Ctrl+C keeps its .incomplete files, as the docs promise, so it can't pass for finished.
+    """
+    try:
+        counts = work()
+        return _finish_file(sink, counts)
+    except Exception:
+        if hasattr(sink, "abandon"):
+            sink.abandon()
+        raise
 
 
 def _screen_format(values: Values) -> str:
@@ -359,6 +388,8 @@ def _sink_for_file(source: str, values: Values, context: ReportContext):
         if out:
             raise InputError("use out= or format=, not both")
         return ScreenSink(_screen_format(values), context)
+    if out:
+        _check_out(out, source)
     if out and format_of(out) is not None:
         return open_file_sink(out, context, values.has("replace"))
     return ReportFolder(out or default_folder(source), context, values.has("replace"))
@@ -692,6 +723,7 @@ def _status(values: Values) -> int:
         print(f"Builds        {', '.join(manifest.get('builds', []))}")
         print(f"Last updated  {manifest.get('updated')}")
         print(f"Update check  {read_status(data_dir).get('checked_at', 'not run yet')}")
+        print(schedule.status_line(data_dir))
         # The one-time news stays for the next run; the list below has it anyway.
         for line in notice_lines(data_dir, manifest, news=False):
             print(line)
@@ -700,8 +732,10 @@ def _status(values: Values) -> int:
             print(line)
         print(f"\n{'Database':24} {'Version':12} {'Updates':10} {'Size':>10}")
         for name, entry in sorted(manifest.get("files", {}).items()):
-            size = sum(item.get("size", 0) for item in entry.get("files", {}).values())
-            print(f"{name:24} {entry['source']['version']:12} {entry['policy']:10} {size / 1024**2:>7,.0f} MB")
+            # An entry may come from a newer VarShift, or a hand edit, so nothing in it is taken for granted.
+            size = sum(item.get("size") for item in entry.get("files", {}).values() if isinstance(item.get("size"), int))
+            version = str((entry.get("source") or {}).get("version") or "unknown")
+            print(f"{name:24} {version:12} {str(entry.get('policy') or ''):10} {size / 1024**2:>7,.0f} MB")
     finally:
         store.close()
     return 0
@@ -737,7 +771,8 @@ def _doctor(values: Values) -> int:
                 problems += 1
     if values.has("verify"):
         for file_name, passed, detail in manager.verify():
-            print(f"{'ok' if passed else 'PROBLEM':8} {file_name}: {detail}")
+            label = "PROBLEM" if not passed else ("ok" if detail == "ok" else "unchecked")
+            print(f"{label:9} {file_name}: {detail}")
             problems += not passed
     return 1 if problems else 0
 
@@ -824,6 +859,12 @@ def _config(values: Values) -> int:
         raise InputError(f"color must be auto, yes or no, not {color!r}")
     data = resolve_data_dir(values.get("data")) if values.get("data") else None
     data_dir_and_source()  # a VARSHIFT_DATA that can't be used is reported here, before anything is saved
+    autoupdate = values.get("autoupdate")
+    if autoupdate is not None and autoupdate not in ("weekly", "daily", "off"):
+        raise InputError("autoupdate must be weekly, daily or off")
+    scheduled = resolve_data_dir(values.get("data")) if autoupdate in ("weekly", "daily") else None
+    if scheduled is not None:
+        schedule.check(schedule.system_kind(), scheduled)
     if updates is not None:
         save_setting("updates", updates)
     if data is not None:
@@ -835,9 +876,16 @@ def _config(values: Values) -> int:
             save_setting("mode", mode_word)
     if color is not None:
         save_setting("color", color.lower())
+    # Last, as it changes the computer's schedule: everything else is saved even if this fails.
+    if scheduled is not None:
+        print(schedule.register(scheduled, autoupdate))
+    elif autoupdate == "off":
+        print(schedule.remove())
     settings = load_settings()
     _print_data_folder(settings.get("data_dir"))
     print(f"Updates                {settings.get('updates', 'on')}")
+    saved = settings.get(schedule.SETTING)
+    print(f"Schedule               {saved.get('frequency', 'off') if isinstance(saved, dict) else 'off'}")
     print(f"Mode                   {settings.get('mode') or 'none'}")
     print(f"Colour                 {settings.get('color') or 'auto'}")
     return 0

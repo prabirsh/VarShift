@@ -3,6 +3,9 @@
 # folder. Updates that can change names (transcripts) are reported but wait for your approval.
 #
 # Usage: weekly-update.sh [DATA_FOLDER] [VARSHIFT_COMMAND]
+#
+# Replaced by: varshift config autoupdate=weekly. This script still works for this release and will
+# then be removed.
 set -u
 
 data_dir="${1:-${VARSHIFT_DATA:-$HOME/varshift-data}}"

@@ -87,6 +87,15 @@ def _safe_link(value) -> bool:
 class XlsxWriter:
     """Write one workbook. Call add_sheet, then write_row repeatedly, and close at the end."""
 
+    def abort(self) -> None:
+        """Let go of the file without finishing it, so a run that failed can delete it."""
+        for handle in (self._stream, self._zip):
+            try:
+                if handle is not None:
+                    handle.close()
+            except (OSError, ValueError):
+                pass
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self._zip = zipfile.ZipFile(self.path, "w", zipfile.ZIP_DEFLATED, allowZip64=True)

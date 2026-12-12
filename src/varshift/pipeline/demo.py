@@ -20,7 +20,7 @@ from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore
 from ..term import Terminal
 from . import builders
 from .selftest import run_selftest
-from .manager import utc_now
+from .manager import sha256_of, utc_now
 
 BUILDS = ("hg19", "hg38")
 # The demo opens with one variant written the way three sources write it.
@@ -110,7 +110,8 @@ def build_demo_store(demo_dir: Path, data_dir: Path) -> dict:
             paths = [fasta, Path(f"{fasta}.fai")]
         else:
             paths = [db_dir / f"{name}.sqlite"]
-        entry["files"] = {path.name: {"size": path.stat().st_size} for path in paths}
+        # The same record as a real setup keeps, so varshift doctor verify can check the demo too.
+        entry["files"] = {path.name: {"size": path.stat().st_size, "sha256": sha256_of(path)} for path in paths}
     manifest["updated"] = utc_now()
     (data_dir / MANIFEST).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest

@@ -3,6 +3,9 @@
     Register a weekly VarShift data update in Windows Task Scheduler.
 
 .DESCRIPTION
+    Replaced by: varshift config autoupdate=weekly. This script still works for this release and will
+    then be removed. Remove its task with -Unregister once you have run that command.
+
     If the computer was off at the scheduled time, Windows runs the task at the next chance. Registering
     a task for your own user needs no administrator rights.
 

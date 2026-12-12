@@ -105,8 +105,11 @@ def latest_summaries(reports: Path, count: int = 10) -> list[dict]:
     for path in sorted(reports.glob("changes-*.json")) if reports.is_dir() else []:
         try:
             summary = json.loads(path.read_text(encoding="utf-8"))
-            key = (summary["made_at"], _repeat_of(path.name))
-        except (OSError, ValueError, KeyError, TypeError):
+            key = (str(summary["made_at"]), _repeat_of(path.name))
+            # Kept only if it can be shown: a damaged one must not stop the others being listed.
+            summary_lines(summary, "", reports)
+            state_of(summary, {})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
             continue
         found.append((key, summary))
     found.sort(key=lambda pair: pair[0], reverse=True)

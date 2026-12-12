@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import gzip
 import re
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from .builds import detect_build_from_lengths, parse_build
 from .errors import InputError
+from .inputs import clean_text
 
 MAX_LINE_BYTES = 64 * 1024 * 1024
 _CONTIG_LINE_RE = re.compile(r"^##contig=<ID=([^,>]+)(?:,.*?length=(\d+))?", re.IGNORECASE)
 _REFERENCE_RE = re.compile(r"^##reference=(.*)$", re.IGNORECASE)
 _BUILD_WORD_RE = re.compile(r"(hg19|hg38|grch37|grch38|b37|b38)", re.IGNORECASE)
 _PLAIN_ALLELE_RE = re.compile(r"^[ACGTNacgtn]+$")
+# str.isdigit() also accepts characters such as superscript two, which int() then refuses.
+_POSITION_RE = re.compile(r"[0-9]+")
 
 
 @dataclass
@@ -54,11 +58,12 @@ class VcfRecord:
 
 
 def _open_text(path: Path):
+    # utf-8-sig drops the byte-order mark some Windows editors put at the start.
     with open(path, "rb") as probe:
         magic = probe.read(2)
     if magic == b"\x1f\x8b":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="\n")
-    return open(path, encoding="utf-8", errors="replace", newline="\n")
+        return gzip.open(path, "rt", encoding="utf-8-sig", errors="replace", newline="\n")
+    return open(path, encoding="utf-8-sig", errors="replace", newline="\n")
 
 
 class VcfReader:
@@ -66,10 +71,19 @@ class VcfReader:
         self.path = Path(path)
         self._handle = _open_text(self.path)
         self._line_number = 0
-        self.header = self._read_header()
+        try:
+            self.header = self._read_header()
+        except BaseException:
+            self._handle.close()  # on Windows an open file can't be moved or deleted
+            raise
 
     def _readline(self) -> str:
-        line = self._handle.readline(MAX_LINE_BYTES)
+        try:
+            line = self._handle.readline(MAX_LINE_BYTES)
+        except EOFError as exc:
+            raise InputError(f"{self.path} ends early, after line {self._line_number}; is it a complete download?") from exc
+        except (OSError, zlib.error) as exc:
+            raise InputError(f"{self.path} is damaged and can't be read past line {self._line_number}: {exc}") from exc
         if line and not line.endswith("\n") and len(line) >= MAX_LINE_BYTES:
             raise InputError(f"{self.path}: line {self._line_number + 1} is longer than {MAX_LINE_BYTES} bytes")
         self._line_number += 1
@@ -112,11 +126,11 @@ class VcfReader:
             line = line.rstrip("\r\n")
             if not line or line.startswith("#"):
                 continue
-            fields = line.split("\t")
+            fields = clean_text(line).split("\t")
             if len(fields) < 5:
                 raise InputError(f"{self.path}: line {self._line_number} has fewer than 5 columns")
-            if not fields[1].isdigit():
-                raise InputError(f"{self.path}: line {self._line_number} has a non-numeric POS")
+            if not _POSITION_RE.fullmatch(fields[1]):
+                raise InputError(f"{self.path}: line {self._line_number} has POS {fields[1][:20]!r}; it must be a whole number")
             alts = fields[4].split(",")
             for index, alt in enumerate(alts, 1):
                 yield VcfRecord(self._line_number, fields, alt, index, len(alts))
