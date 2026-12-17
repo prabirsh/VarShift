@@ -16,6 +16,7 @@ import zlib
 from pathlib import Path
 
 from varshift.genome import Genome, write_fai
+from varshift.progress import Progress
 from varshift.sequence import reverse_complement
 from varshift.term import Terminal
 from varshift.transcripts import Transcript
@@ -141,3 +142,16 @@ def tiny_bigwig() -> bytes:
     leaf = struct.pack("<BBH", 1, 0, len(leaves)) + b"".join(struct.pack("<IIIIQQ", *item) for item in leaves)
     header = struct.pack("<IHHQQQHHQQIQ", 0x888FFC26, 4, 0, tree_at, data_at, index_at, 0, 0, 0, 0, 4096, 0)
     return header + tree + bytes(body) + index + root + leaf
+
+
+class RecordingProgress(Progress):
+    """A command's progress that keeps every step it was given, for tests to look at afterwards."""
+
+    def __init__(self):
+        super().__init__(io.StringIO(), interactive=False, ticking=False)
+        self.made = []
+
+    def step(self, *args, **kwargs):
+        step = super().step(*args, **kwargs)
+        self.made.append(step)
+        return step

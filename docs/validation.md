@@ -135,7 +135,7 @@ The suite covers:
 - **The update notice:** when it appears, when it doesn't, and that it never stops annotation.
 - **Reports:** the sheets and their order in Excel, sorting, hostile text in the HTML report, and the row limit.
 - **House rules:** a test reads every file in the package for double hyphens and long dashes.
-- **Downloads:** against a real local HTTP server, including dropped connections, resume, bad checksums, damaged archives, oversized files and blocked redirects.
+- **Downloads:** against a real local HTTP server, including dropped connections, resume, bad checksums, damaged archives, oversized files and blocked redirects. Large files in pieces over several connections, never more at once than a server's allowance, even for two files together; resuming only the missing pieces; servers that ignore or stop answering requests for part of a file; connections that go silent, with and without new data before; and a redirect, where the allowance is the landing server's and each piece goes through the original address. A demo setup from a slow server, timed: the first database builds while later files download, no more than three files come at once, a file two databases share comes once, and too little room for all the files stops setup before any download. A download stopped part way keeps what arrived and is carried on.
 - **The data lifecycle:** setup, update, rollback, refused updates, approval and tampering.
 - **Security rules:** the source code itself is read, and tests fail if forbidden patterns appear.
 
@@ -208,6 +208,7 @@ See [benchmarks](benchmarks.md).
 | Whole-genome accuracy on hg38 | hg19 is measured on a 20,027-name sample, but hg38 only on 12 genes | `varshift validate sample=20000 report=validation.md` after an hg38 setup |
 | Full setup | hg19 ran from start to the self-test on 2 November 2026, natively on Windows, and all 5 known variants passed. It ran again on 4 November 2026 with Python 3.12, followed by a real update and rollback. hg38, both builds together, and a full build inside WSL haven't been run | Run `varshift setup` |
 | Real setup time and size | [Measured for hg19](benchmarks.md#setup-time). Estimates for hg38 | The report in `reports/` records them |
+| Second addresses | Checked by hand on 17 December 2026. `hg19.fa.gz` and `hg38.fa.gz` are the same size at UCSC and on its Amazon copy, and the two `md5sum.txt` lists are byte for byte the same. The copy's dates are when it was copied, so the checksum, not the date, shows it is the same file. UniProt's file is the same size at ftp.uniprot.org and EBI; EBI answered in about a second, ftp.uniprot.org in 36 to 43. Tests cover falling back on a local server, but no real setup has needed it yet | The setup log says when a second address is used |
 | Current Pfam positions | Positions come from Pfam 37.0. [What that costs](data-sources.md#core-databases) | A newer human-only file from Pfam |
 | GENCODE and the advanced database builders | Tested on samples of real files only. See [how much of this has been tested](data-sources.md#how-much-of-this-has-been-tested) | Run them on full files |
 | COSMIC, Census, fusions, OMIM, SpliceAI, PrimateAI | Written from documented columns, without a real file | Add your own file. It stops with a clear message if the columns differ |

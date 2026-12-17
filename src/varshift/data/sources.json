@@ -22,11 +22,27 @@
     "www.ebi.ac.uk",
     "erepo.clinicalgenome.org"
   ],
+  "_connections_comment": "How many connections at once a large file may use on each server, counted across every file being fetched. A server not named here gets one. GitHub and Amazon's storage are built for many; NCBI and EBI get two, as NIH's own guide uses more; UCSC asks people not to open several, so it gets one.",
+  "connections": {
+    "github.com": 4,
+    "objects.githubusercontent.com": 4,
+    "release-assets.githubusercontent.com": 4,
+    "genome-browser.s3.amazonaws.com": 4,
+    "ftp.ncbi.nlm.nih.gov": 2,
+    "ftp.ncbi.nih.gov": 2,
+    "ftp.ebi.ac.uk": 2
+  },
   "sources": {
     "hg19_fasta": {
       "name": "hg19 reference (UCSC)",
       "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
       "md5_list": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/md5sum.txt",
+      "mirrors": [
+        {
+          "url": "https://genome-browser.s3.amazonaws.com/goldenPath/hg19/bigZips/hg19.fa.gz",
+          "md5_list": "https://genome-browser.s3.amazonaws.com/goldenPath/hg19/bigZips/md5sum.txt"
+        }
+      ],
       "max_mb": 1200,
       "license": "UCSC states genome data is free for public and commercial use"
     },
@@ -34,6 +50,12 @@
       "name": "hg38 reference (UCSC)",
       "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
       "md5_list": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/md5sum.txt",
+      "mirrors": [
+        {
+          "url": "https://genome-browser.s3.amazonaws.com/goldenPath/hg38/bigZips/hg38.fa.gz",
+          "md5_list": "https://genome-browser.s3.amazonaws.com/goldenPath/hg38/bigZips/md5sum.txt"
+        }
+      ],
       "max_mb": 1200,
       "license": "UCSC states genome data is free for public and commercial use"
     },
@@ -135,6 +157,11 @@
     "uniprot": {
       "name": "UniProt human reference proteome",
       "url": "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/reference_proteomes/Eukaryota/UP000005640/UP000005640_9606.dat.gz",
+      "mirrors": [
+        {
+          "url": "https://ftp.ebi.ac.uk/pub/databases/uniprot/current_release/knowledgebase/reference_proteomes/Eukaryota/UP000005640/UP000005640_9606.dat.gz"
+        }
+      ],
       "max_mb": 500,
       "license": "CC BY 4.0"
     },

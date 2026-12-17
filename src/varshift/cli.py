@@ -21,6 +21,7 @@ from .config import data_dir_and_source, default_data_dir, forget_setting, is_wi
 from .errors import DataError, InputError, ReferenceMismatch, ResolveError, SetupError, VarShiftError
 from .examples import render_examples
 from .output import ReportContext, ReportFolder, ScreenSink, default_folder, format_of, open_file_sink, render_card
+from .progress import Progress
 from .session import Session
 from .store import DataStore
 from .suggest import Option, Question, apply_choice, option_texts, suggest, typo_note, typo_question
@@ -467,7 +468,7 @@ def _refuse_windows_drive(values: Values, data_dir: Path, instead: str) -> None:
 
 
 def _setup(values: Values) -> int:
-    from .pipeline.manager import DataManager
+    from .pipeline.manager import DataManager, SetupIncomplete
 
     interactive = sys.stdin.isatty() and not values.has("yes")
     print("VarShift setup")
@@ -516,9 +517,35 @@ def _setup(values: Values) -> int:
     manager = DataManager(data_dir)
     # Saved first, so that running setup again after an interruption offers this same folder.
     save_setting("data_dir", str(data_dir))
-    manager.setup(builds, {}, values.has("rebuild"))
-    for name in with_names:
-        manager.add(name, {"accepted": True})
+    declined = []
+
+    def confirm(problems: dict) -> bool:
+        print("\nThese servers did not answer, so what needs them would fail:")
+        for problem in problems.values():
+            print(f"  {problem}")
+        if _ask("Carry on with the rest? yes or no:", "yes").lower() in ("y", "yes"):
+            return True
+        declined.append(problems)
+        return False
+
+    with Progress.for_terminal():
+        try:
+            manager.setup(builds, {}, values.has("rebuild"), confirm=confirm if interactive else None)
+        except SetupIncomplete as incomplete:
+            unfinished = incomplete
+        else:
+            unfinished = None
+            if not declined:
+                for name in with_names:
+                    manager.add(name, {"accepted": True})
+    if declined:
+        print("Nothing was installed. Run varshift setup again once the servers answer.")
+        return 1
+    if unfinished is not None:
+        # The advanced databases and the check with known variants wait for the core to be whole.
+        again = " ".join(["varshift setup", f"build={build}", *(f"with={name}" for name in with_names), *(f"accept={name}" for name in sorted(accepted))])
+        print(f"\n{unfinished.summary(again)}", file=sys.stderr)
+        return 1
     print(f"\nInstalled into {data_dir}. Checking it with known variants.", file=sys.stderr)
     values.options["data"] = str(data_dir)
     return _selftest(values)
@@ -547,7 +574,8 @@ def _add(values: Values) -> int:
             print("Nothing was changed.")
             return 1
     options = {"accepted": accepted, "file": values.get("file"), "scope": values.get("scope"), "chrom": values.items("chrom"), "build": values.get("build")}
-    done = DataManager(data_dir).add(database.name, options)
+    with Progress.for_terminal():
+        done = DataManager(data_dir).add(database.name, options)
     for item in done:
         print(f"{item['artifact']}: {item['stats'].get('rows', 'installed')} rows, {item['seconds']} s")
     return 0
@@ -619,7 +647,8 @@ def _update(values: Values) -> int:
         return False
 
     asking = sys.stdin.isatty() and not values.has("yes") and not values.has("check")
-    items = manager.update(values.items("approve"), check_only=values.has("check"), confirm=confirm if asking else None)
+    with Progress.for_terminal():
+        items = manager.update(values.items("approve"), check_only=values.has("check"), confirm=confirm if asking else None)
     failed = False
     updated = 0
     waiting = 0
@@ -644,7 +673,7 @@ def _update(values: Values) -> int:
 
 
 def _size_text(size: int) -> str:
-    from .pipeline.fetch import size_text
+    from .progress import size_text
 
     return size_text(size)
 
@@ -659,7 +688,7 @@ def _download_text(items: list) -> str:
 
 
 def _build_time_text(seconds: float) -> str:
-    from .pipeline.fetch import duration_label
+    from .progress import duration_label
 
     return "under a minute" if seconds < 60 else f"about {duration_label(seconds)}"
 

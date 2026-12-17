@@ -20,6 +20,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from urllib.parse import unquote
 
+from .. import progress
 from ..builds import HG19, canonical_contig, is_mitochondrial, primary_contigs
 from ..errors import InputError, ReferenceMismatch, SetupError
 from ..genome import Genome, write_fai
@@ -33,13 +34,38 @@ _BATCH = 20_000
 csv.field_size_limit(16 * 1024 * 1024)
 
 
+_READ_BUFFER = 1024 * 1024
+
+
+class _OwnedGzip(gzip.GzipFile):
+    """A gzip reader that closes the file under it, as gzip.open(path) does and gzip.open(file) doesn't."""
+
+    def close(self) -> None:
+        under = self.fileobj
+        try:
+            super().close()
+        finally:
+            if under is not None:
+                under.close()
+
+
+def open_binary(path) -> io.BufferedIOBase:
+    """The bytes of a plain or gzip file, by content rather than by file name.
+
+    What is read is counted for the build under way, so its progress shows how far through its input it is.
+    """
+    source = io.BufferedReader(progress.counted(open(path, "rb", buffering=0)), _READ_BUFFER)
+    try:
+        packed = source.peek(2)[:2] == b"\x1f\x8b"
+    except BaseException:
+        source.close()
+        raise
+    return _OwnedGzip(fileobj=source, mode="rb") if packed else source
+
+
 def open_text(path) -> io.TextIOBase:
-    """Text lines from a plain or gzip file, by content rather than by file name."""
-    with open(path, "rb") as probe:
-        magic = probe.read(2)
-    if magic == b"\x1f\x8b":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace", newline="\n")
-    return open(path, encoding="utf-8", errors="replace", newline="\n")
+    """Text lines from a plain or gzip file, with line endings left as they are."""
+    return io.TextIOWrapper(open_binary(path), encoding="utf-8", errors="replace", newline="\n")
 
 
 _open_builds: list[sqlite3.Connection] = []
@@ -97,12 +123,6 @@ def build_genome(fasta_gz: Path, out_fa: Path) -> dict:
     if records == 0:
         raise SetupError(f"{out_fa.name} holds no sequences")
     return {"sequences": records, "bytes": out_fa.stat().st_size}
-
-
-def open_binary(path):
-    with open(path, "rb") as probe:
-        magic = probe.read(2)
-    return gzip.open(path, "rb") if magic == b"\x1f\x8b" else open(path, "rb")
 
 
 # liftover

@@ -9,14 +9,13 @@ import os
 import shutil
 import tempfile
 import threading
-import time
 import unittest
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import tiny_bigwig
+from tests.helpers import RecordingProgress, tiny_bigwig
 from varshift.annotate import Annotator
 from varshift.errors import DataError, SetupError
 from varshift.pipeline import manager as manager_module
@@ -77,14 +76,6 @@ class CoreSources(unittest.TestCase):
         self.assertRegex(revel["md5"], r"^[0-9a-f]{32}$")
 
 
-class Reporting(unittest.TestCase):
-    def test_a_long_build_keeps_saying_it_is_going(self):
-        with mock.patch.object(manager_module, "STILL_GOING_EVERY", 0.01), self.assertLogs("varshift.data", "INFO") as logs:
-            with manager_module._still_going("building something"):
-                time.sleep(0.1)
-        self.assertIn("still building something", logs.output[0])
-
-
 class Server(http.server.BaseHTTPRequestHandler):
     root: Path
     get_requests: list = []
@@ -143,7 +134,7 @@ class WithServer(unittest.TestCase):
         catalog = load_catalog()
         catalog["allowed_hosts"] = ["127.0.0.1"]
         for source_id, source in catalog["sources"].items():
-            for key in ("list_url", "pattern", "md5_url", "md5_list", "md5", "url_template"):
+            for key in ("list_url", "pattern", "md5_url", "md5_list", "md5", "url_template", "mirrors"):
                 source.pop(key, None)
             name = {**MAPPING, **ADVANCED}.get(source_id, "gencode.gff3" if source_id.startswith("gencode") else "absent")
             source["url"] = f"{cls.base}/{name}"
@@ -166,6 +157,18 @@ class WithServer(unittest.TestCase):
 
 
 class Lifecycle(WithServer):
+    def test_each_download_and_build_is_a_step_that_says_how_far_it_has_got(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fetcher = Fetcher(["127.0.0.1"], retry_delay=0.01, allow_http_hosts=("127.0.0.1",))
+            manager = DataManager(Path(folder), json.loads(json.dumps(self.catalog)), fetcher)
+            manager._prepare_folders()
+            with RecordingProgress() as running:
+                manager._build("civic", {})
+        made = [(step.label, step.unit, step.done == step.total) for step in running.made]
+        # The two files come in at once, so either may start first.
+        self.assertEqual(sorted(made[:2]), [("civic_evidence.tsv.gz", "bytes", True), ("civic_variants.tsv.gz", "bytes", True)])
+        self.assertEqual(made[2:], [("building civic", "input", True)], "a build is counted through all of its input")
+
     def _clinvar_rows(self, build="hg19"):
         store = DataStore(self.data)
         try:

@@ -243,12 +243,20 @@ class FakeManager:
     """Stands in for the real downloader, and records what setup asked it to do."""
 
     calls: list = []
+    problems: dict = {}  # servers to report as down, through confirm
+    incomplete = None  # a SetupIncomplete to raise after "building"
 
     def __init__(self, data_dir):
         type(self).calls.append(("data", data_dir))
 
-    def setup(self, builds, options, force):
+    def setup(self, builds, options, force, confirm=None):
         type(self).calls.append(("setup", builds, options, force))
+        if self.problems and confirm is not None and not confirm(self.problems):
+            type(self).calls.append(("declined",))
+            return []
+        type(self).calls.append(("built",))
+        if self.incomplete is not None:
+            raise self.incomplete
         return []
 
     def add(self, name, options):
@@ -264,14 +272,16 @@ class Setup(Settings):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _run(self, *arguments, answers=None, tty=True):
+    def _run(self, *arguments, answers=None, tty=True, problems=None, incomplete=None):
         FakeManager.calls = []
+        FakeManager.problems = problems or {}
+        FakeManager.incomplete = incomplete
         output = io.StringIO()
         stdin = mock.Mock()
         stdin.isatty.return_value = tty
         with (
             mock.patch("varshift.pipeline.manager.DataManager", FakeManager),
-            mock.patch.object(cli, "_selftest", return_value=0),
+            mock.patch.object(cli, "_selftest", side_effect=lambda values: FakeManager.calls.append(("selftest",)) or 0),
             mock.patch.object(cli.sys, "stdin", stdin),
             mock.patch("builtins.input", side_effect=list(answers or [])),
             contextlib.redirect_stdout(output),
@@ -342,6 +352,43 @@ class Setup(Settings):
         self.assertEqual(code, 1)
         self.assertIn("file=PATH", text)
         self.assertFalse([call for call in calls if call[0] == "setup"])
+
+    def test_a_server_that_is_down_is_asked_about_and_no_stops_before_any_download(self):
+        down = {"uniprot": "UniProt human reference proteome: ftp.uniprot.org refused the connection"}
+        code, text, calls = self._run(answers=["1", str(self.root / "data"), "", "yes", "no"], problems=down)
+        self.assertEqual(code, 1)
+        self.assertIn("did not answer", text)
+        self.assertIn("ftp.uniprot.org refused the connection", text, "the question says which server")
+        self.assertIn("Nothing was installed", text)
+        self.assertIn(("declined",), calls)
+        self.assertNotIn(("built",), calls)
+
+        code, _, calls = self._run(answers=["1", str(self.root / "data"), "", "yes", "yes"], problems=down)
+        self.assertEqual(code, 0)
+        self.assertIn(("built",), calls)
+
+    def test_scripts_are_not_asked_and_carry_on(self):
+        down = {"uniprot": "UniProt human reference proteome: ftp.uniprot.org refused the connection"}
+        code, text, calls = self._run("build=hg19", f"data={self.root / 'data'}", tty=False, problems=down)
+        self.assertEqual(code, 0)
+        self.assertNotIn("did not answer", text)
+        self.assertIn(("built",), calls)
+
+    def test_a_setup_that_finished_only_part_says_what_is_left_and_exits_1(self):
+        from varshift.pipeline.manager import SetupIncomplete
+
+        failed = {"proteins": "UniProt human reference proteome: ftp.uniprot.org refused the connection"}
+        incomplete = SetupIncomplete([{}] * 5, failed, 6, {"proteins": "UniProt and Pfam"})
+        code, text, calls = self._run("build=hg19", f"data={self.root / 'data'}", "with=dbsnp", "yes", incomplete=incomplete)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "Built 5 of 6. UniProt and Pfam failed: UniProt human reference proteome: ftp.uniprot.org refused the connection. "
+            "To finish it: varshift setup build=hg19 with=dbsnp",
+            text,
+        )
+        self.assertNotIn("error:", text)
+        self.assertFalse([call for call in calls if call[0] == "add"], "the advanced databases wait for the core")
+        self.assertNotIn(("selftest",), calls, "a known variant can't be checked on a part-built folder")
 
     def test_terms_must_be_accepted(self):
         code, text, _ = self._run("build=hg19", f"data={self.root / 'data'}", "with=revel", "yes")

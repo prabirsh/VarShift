@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import updates
 from ..config import is_windows_mount
 from ..errors import VarShiftError
-from .fetch import size_text
+from ..progress import size_text
 from .manager import DataManager, LockHeld, UpdateItem, download_total
 
 log = logging.getLogger("varshift.data")

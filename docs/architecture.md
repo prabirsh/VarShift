@@ -35,7 +35,7 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `schedule.py` | `config autoupdate=`: registers, removes and describes the scheduled update. Starts only `schtasks.exe` or `crontab` |
 | `updates.py` | The quick notice when a newer database exists, and what background updates did. **The only module that starts a process of its own, for the check and the background updater**, each with fixed arguments and no input about variants |
 | `explain.py` | Print each step, file and query for one variant |
-| `pipeline/fetch.py` | Downloads. **The only module that opens a network connection** |
+| `pipeline/fetch.py` | Downloads, in pieces over several connections where a server allows it, and the one-try check of whether a server answers. **The only module that opens a network connection** |
 | `pipeline/builders.py`, `pipeline/advanced_builders.py` | Turn source files into databases |
 | `pipeline/updatecheck.py` | The background half of the update notice |
 | `pipeline/background.py` | The background updater: `varshift update background`, at low priority, recording what it did |
@@ -88,6 +88,8 @@ One file per source and build means a weekly update replaces only what changed. 
 **Why no merged verdict?** BRAF V600E shows why: ClinVar's aggregate says "Conflicting classifications of pathogenicity", while cancer sources call it oncogenic. A single merged answer would hide that disagreement.
 
 **Why does the 3' rule cross exon-intron junctions?** To match how ClinVar names variants. The consequence check looks at both ends of a repeat, so a deletion that could sit on a splice site reports that, on either strand.
+
+**Why does setup carry on past a failed database?** A home connection meets a server that is down for an hour more often than one that stays down. Stopping at the first failure threw away the rest of a 45-minute setup. Carrying on, keeping the failed database's downloads and building only what is missing next time costs nothing on a run that works. Second addresses are used only for a server that doesn't answer, never for a missing file or a failed checksum, which a copy can't put right.
 
 **Why Ensembl chain files?** UCSC's are licensed for non-commercial use by independent researchers and nonprofits only. Ensembl's gave 100% agreement with ClinVar's hg38 positions on the test set.
 

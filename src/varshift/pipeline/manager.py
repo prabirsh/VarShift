@@ -10,12 +10,15 @@ import io
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -23,14 +26,15 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .. import __version__
+from .. import __version__, progress
 from ..builds import BUILDS, primary_contigs
-from ..errors import DataError, SetupError
+from ..errors import DataError, SetupError, VarShiftError
 from ..genome import Genome, open_build_genome
+from ..progress import duration_label
 from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file, read_manifest
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
 from . import advanced_builders, builders, changes
-from .fetch import CHUNK, Fetcher, RemoteInfo, duration_label, md5_from_list
+from .fetch import CHUNK, Fetcher, RemoteInfo, Unreachable, check_free_space, md5_from_list
 from .lock import DataLock, LockHeld
 
 log = logging.getLogger("varshift.data")
@@ -40,7 +44,6 @@ SNAPSHOT_DIR = "snapshots"
 DOWNLOAD_DIR = "downloads"
 STAGING_DIR = "staging"
 REPORT_DIR = "reports"
-STILL_GOING_EVERY = 60
 # Data folders updated by earlier versions kept the old files in snapshots/; they can still go back to them.
 KEEP_SNAPSHOTS = 2
 # Installed once and never updated, so they keep their fixed names. Everything else gets a new name per build.
@@ -70,6 +73,12 @@ _GATE_METRIC = {
 }
 # A source that sends no version headers is simply read again after this long.
 RECHECK_DAYS = 7
+# Files downloaded at once while databases build; each server is held to its own allowance as well.
+AHEAD = 3
+# How long a run that ends early waits for its downloads to stop. What arrived is kept either way.
+AHEAD_CLOSE_WAIT = 5.0
+# Servers asked at once whether they answer, before setup downloads anything.
+PROBES = 8
 
 
 def load_catalog() -> dict:
@@ -105,21 +114,112 @@ def download_total(items: list[UpdateItem]) -> tuple[int, bool]:
     return sum(size for size in sizes.values() if size), all(sizes.values())
 
 
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
+class SetupIncomplete(SetupError):
+    """Setup built what it could, and these databases failed. Running setup again builds only those.
+
+    `done` lists what was built, `failed` gives each failed database with why, `total` is how many
+    there were to build, and `titles` names each failed database for people.
+    """
+
+    def __init__(self, done: list[dict], failed: dict[str, str], total: int, titles: dict[str, str]):
+        self.done = list(done)
+        self.failed = dict(failed)
+        self.total = total
+        self.titles = dict(titles)
+        super().__init__(self.summary())
+
+    def summary(self, command: str = "varshift setup") -> str:
+        """One line for people: what was built, why each failure happened, and the command that finishes it."""
+        reasons = ". ".join(f"{self.titles.get(name, name)} failed: {reason.rstrip('.')}" for name, reason in self.failed.items())
+        return f"Built {len(self.done)} of {self.total}. {reasons}. To finish {'it' if len(self.failed) == 1 else 'them'}: {command}"
+
+
+@dataclass
+class _Wanted:
+    """A file a build needs: where it goes, what its server says of it, or why that couldn't be found out.
+
+    `address` is the second address the file comes from, when it doesn't come from the first.
+    """
+
+    source_id: str
+    url: str = ""
+    dest: Path | None = None
+    remote: RemoteInfo | None = None
+    failure: SetupError | None = None
+    address: dict | None = None
+
+
+class _Ahead:
+    """Jobs run a few at a time on background threads, each result taken when it is needed.
+
+    The threads are daemons, so Ctrl+C ends the program at once, and a download stopped that way
+    carries on the next time. Leaving the with block tells the jobs still running to stop.
+    """
+
+    def __init__(self, workers: int = AHEAD):
+        self.stop = threading.Event()
+        self._jobs: queue.SimpleQueue = queue.SimpleQueue()
+        self._futures: dict[str, Future] = {}
+        self._threads = [threading.Thread(target=self._work, name=f"varshift-ahead-{n}", daemon=True) for n in range(workers)]
+        for thread in self._threads:
+            thread.start()
+
+    def __enter__(self) -> _Ahead:
+        return self
+
+    def __exit__(self, kind, *_) -> None:
+        self.close(0.0 if kind is KeyboardInterrupt else AHEAD_CLOSE_WAIT)
+
+    def submit(self, key: str, job: Callable[[threading.Event], object]) -> None:
+        """Queue a job, which is given the stop signal. A key already queued is not queued again."""
+        if key not in self._futures:
+            self._futures[key] = Future()
+            self._jobs.put((self._futures[key], job))
+
+    def result(self, key: str):
+        """The job's result, once it has one; raises what the job raised."""
+        future = self._futures[key]
+        while True:
+            try:
+                return future.result(timeout=0.2)  # a wait with no limit can't be interrupted by Ctrl+C on Windows
+            except FutureTimeout:
+                continue
+
+    def busy(self) -> set[str]:
+        """The keys of the jobs not finished yet."""
+        return {key for key, future in self._futures.items() if not future.done()}
+
+    def _work(self) -> None:
+        while (item := self._jobs.get()) is not None:
+            future, job = item
+            if self.stop.is_set() or not future.set_running_or_notify_cancel():
+                future.cancel()
+                continue
+            try:
+                future.set_result(job(self.stop))
+            except BaseException as exc:  # handed to whoever takes the result
+                future.set_exception(exc)
+
+    def close(self, wait: float) -> None:
+        """Stop the jobs still running, waiting up to `wait` seconds for them to finish."""
+        self.stop.set()
+        for _ in self._threads:
+            self._jobs.put(None)
+        deadline = time.monotonic() + wait
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
 
 
 class DataManager:
     def __init__(self, data_dir: Path, catalog: dict | None = None, fetcher: Fetcher | None = None):
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.catalog = catalog or load_catalog()
-        self.fetcher = fetcher or Fetcher(self.catalog["allowed_hosts"])
+        self.fetcher = fetcher or Fetcher(self.catalog["allowed_hosts"], connections=self.catalog.get("connections"))
         self.manifest_path = self.data_dir / MANIFEST
+        # What check_sources found: sources no address answered for, with why, and the second
+        # address to use for a source whose first didn't answer.
+        self._unanswered: dict[str, str] = {}
+        self._addresses: dict[str, dict] = {}
 
     # manifest
     def load_manifest(self) -> dict:
@@ -202,54 +302,187 @@ class DataManager:
         return source["url_template"].format(chrom=chrom)
 
     # downloads
-    def _download(self, source_id: str) -> tuple[Path, dict]:
+    def _files_of(self, databases: list[str]) -> list[str]:
+        """The sources these databases download whole, each once, in order."""
+        return list(
+            dict.fromkeys(
+                source_id
+                for name in databases
+                for source_id in self.catalog["artifacts"][name]["sources"]
+                if not self.catalog["sources"][source_id].get("stream")
+            )
+        )
+
+    def check_sources(self, databases: list[str]) -> dict[str, str]:
+        """Ask every server these databases download from whether it answers, before any download.
+
+        A source whose first address doesn't answer is asked at its second addresses, and the first
+        that answers is the one used. Returns, by source, why the sources no address answered for
+        can't be had; downloads for them then fail at once, rather than after minutes of retries.
+        """
+        sources = [source_id for source_id in self._files_of(databases) if not self.catalog["sources"][source_id].get("url_template")]
+        for source_id in sources:
+            self._unanswered.pop(source_id, None)
+            self._addresses.pop(source_id, None)
+        if not sources:
+            return {}
+        log.info("Asking %d servers whether they answer", len(sources))
+        with _Ahead(workers=PROBES) as asking:
+            for source_id in sources:
+                asking.submit(source_id, lambda stop, source_id=source_id: self._check_source(source_id))
+            problems = {source_id: problem for source_id in sources if (problem := asking.result(source_id)) is not None}
+        self._unanswered.update(problems)
+        return problems
+
+    def _check_source(self, source_id: str) -> str | None:
+        """None if an address for this source answers, noting a second address when that is the one; else why none did."""
         source = self.catalog["sources"][source_id]
-        url = self._source_url(source_id)
+        tried = []
+        for address in [None, *source.get("mirrors", [])]:
+            url = address["url"] if address is not None else source.get("url") or source["list_url"]
+            problem = self.fetcher.probe(url)
+            if problem is None:
+                if address is not None:
+                    self._addresses[source_id] = address
+                    log.warning("  %s: %s, so %s is used instead", source["name"], ", and ".join(tried), urlsplit(url).hostname)
+                return None
+            tried.append(f"{urlsplit(url).hostname} {problem}")
+            if not problem.elsewhere:
+                break
+        return f"{source['name']}: {', and '.join(tried)}"
+
+    def _download_ahead(self, databases: list[str]) -> _Ahead:
+        """Start downloading every file these databases need, a few at a time, if there is room for all of them.
+
+        Each server is asked about its file first, a few at a time too, so the space check counts every
+        file before any download starts. A file two databases need is downloaded once. Take each file
+        with `result(source_id)`, and use the returned object in a with block, so leaving it early
+        stops what is still downloading.
+        """
+        sources = self._files_of(databases)
+        with _Ahead() as asking:
+            for source_id in sources:
+                asking.submit(source_id, lambda stop, source_id=source_id: self._look(source_id))
+            wanted = [asking.result(source_id) for source_id in sources]
+        check_free_space(self.data_dir / DOWNLOAD_DIR, sum(self._still_to_fetch(item) for item in wanted), "the downloads")
+        ahead = _Ahead()
+        for item in wanted:
+            ahead.submit(item.source_id, lambda stop, item=item: self._download(item.source_id, item, stop))
+        return ahead
+
+    def _look(self, source_id: str, address: dict | None = None) -> _Wanted:
+        """Where a source's file goes and what its server says of it. A failure is kept, and raised when the file is needed.
+
+        Without an `address`, the file comes from the address check_sources found answering.
+        """
+        if address is None:
+            if source_id in self._unanswered:
+                return _Wanted(source_id, failure=SetupError(self._unanswered[source_id]))
+            address = self._addresses.get(source_id)
+        try:
+            url = address["url"] if address is not None else self._source_url(source_id)
+            remote = self.fetcher.head(url)
+        except SetupError as exc:
+            return _Wanted(source_id, failure=exc, address=address)
         file_name = Path(urlsplit(url).path).name or source_id
-        dest = self.data_dir / DOWNLOAD_DIR / f"{source_id}__{file_name}"
-        meta_path = dest.with_name(dest.name + ".meta.json")
-        remote = self.fetcher.head(url)
-        if dest.is_file() and meta_path.is_file():
+        return _Wanted(source_id, url, self.data_dir / DOWNLOAD_DIR / f"{source_id}__{file_name}", remote, address=address)
+
+    def _downloaded(self, wanted: _Wanted) -> dict | None:
+        """The record of a file already downloaded, if it is the version the server has now."""
+        meta_path = wanted.dest.with_name(wanted.dest.name + ".meta.json")
+        if wanted.dest.is_file() and meta_path.is_file():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if (meta.get("etag"), meta.get("last_modified")) == (remote.etag, remote.last_modified):
-                log.info("  already downloaded: %s", source["name"])
-                return dest, meta
-        # A fixed archive such as Zenodo lists its checksum once, so it is kept in the catalog.
-        expected = source.get("md5")
-        if "md5_url" in source:
-            fields = self.fetcher.read_text(source["md5_url"]).split()
+            if (meta.get("etag"), meta.get("last_modified")) == (wanted.remote.etag, wanted.remote.last_modified):
+                return meta
+        return None
+
+    def _still_to_fetch(self, wanted: _Wanted) -> int:
+        """The bytes a file still needs on disk: none if it is here, less whatever a stopped download left."""
+        if wanted.failure is not None or not wanted.remote.size or self._downloaded(wanted) is not None:
+            return 0
+        partial = wanted.dest.with_name(wanted.dest.name + ".part")
+        return max(0, wanted.remote.size - (partial.stat().st_size if partial.exists() else 0))
+
+    def _download(self, source_id: str, wanted: _Wanted | None = None, stop: threading.Event | None = None) -> tuple[Path, dict]:
+        """Download a source's file, from a second address if the server it comes from stops answering.
+
+        Only a server that won't answer sends the download elsewhere. A file missing from its
+        address, or one that fails its checksum, fails here, as a copy can't put that right.
+        """
+        wanted = wanted or self._look(source_id)
+        try:
+            return self._fetch_file(source_id, wanted, stop)
+        except Unreachable as exc:
+            problem = exc
+        mirrors = self.catalog["sources"][source_id].get("mirrors", [])
+        later = mirrors if wanted.address is None else mirrors[mirrors.index(wanted.address) + 1 :]
+        for address in later:
+            log.warning("  %s; trying %s instead", problem, urlsplit(address["url"]).hostname)
+            try:
+                return self._fetch_file(source_id, self._look(source_id, address), stop)
+            except Unreachable as exc:
+                problem = exc
+        raise problem
+
+    def _fetch_file(self, source_id: str, wanted: _Wanted, stop: threading.Event | None) -> tuple[Path, dict]:
+        """Download the file `wanted` names, checked against the checksum its address publishes, unless it is here already."""
+        if wanted.failure is not None:
+            raise wanted.failure
+        source = self.catalog["sources"][source_id]
+        url, dest, remote = wanted.url, wanted.dest, wanted.remote
+        file_name = Path(urlsplit(url).path).name or source_id
+        meta_path = dest.with_name(dest.name + ".meta.json")
+        meta = self._downloaded(wanted)
+        if meta is not None:
+            log.info("  already downloaded: %s", source["name"])
+            return dest, meta
+        # A fixed archive such as Zenodo lists its checksum once, so it is kept in the catalog, and holds for any copy.
+        # A second address brings its own checksum list, so a first address that is down doesn't take the check with it.
+        checks = source if wanted.address is None else wanted.address
+        expected = checks.get("md5", source.get("md5"))
+        if "md5_url" in checks:
+            fields = self.fetcher.read_text(checks["md5_url"]).split()
             expected = fields[0].lower() if fields else None
-        elif "md5_list" in source:
-            expected = md5_from_list(self.fetcher.read_text(source["md5_list"]), file_name)
+        elif "md5_list" in checks:
+            expected = md5_from_list(self.fetcher.read_text(checks["md5_list"]), file_name)
         log.info("  downloading %s (%s)", source["name"], _size_label(remote.size))
-        meta = self.fetcher.download(url, dest, source["max_mb"] * 1024 * 1024, expected)
+        meta = self.fetcher.download(url, dest, source["max_mb"] * 1024 * 1024, expected, stop=stop)
         meta["license"] = source.get("license", "")
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         return dest, meta
 
-    def _cleanup_downloads(self, shared_with: list[str]) -> None:
+    def _cleanup_downloads(self, shared_with: list[str], keep: set[str] = frozenset()) -> None:
+        """Remove downloaded files no database in `shared_with` needs, except the sources in `keep`."""
         folder = self.data_dir / DOWNLOAD_DIR
-        needed = {source for name in shared_with for source in self.catalog["artifacts"][name]["sources"]}
+        needed = {source for name in shared_with for source in self.catalog["artifacts"][name]["sources"]} | set(keep)
         for path in folder.iterdir():
             source_id = path.name.split("__", 1)[0]
             if source_id not in needed:
                 path.unlink(missing_ok=True)
 
     # build one artifact
-    def _build(self, name: str, options: dict) -> dict:
-        """Download inputs and build into staging. Returns the record for the manifest."""
+    def _build(self, name: str, options: dict, ahead: _Ahead | None = None) -> dict:
+        """Download inputs and build into staging. Returns the record for the manifest.
+
+        Setup passes the downloads it started ahead. Without them, the database's own files are
+        fetched at once, as update and add do.
+        """
         artifact = self.catalog["artifacts"][name]
         started = time.time()
         metas: dict[str, dict] = {}
         paths: dict[str, Path] = {}
-        for source_id in artifact["sources"]:
-            if self.catalog["sources"][source_id].get("stream"):
-                continue
-            paths[source_id], metas[source_id] = self._download(source_id)
+        with ExitStack() as own:
+            if ahead is None:
+                ahead = own.enter_context(self._download_ahead([name]))
+            for source_id in artifact["sources"]:
+                if self.catalog["sources"][source_id].get("stream"):
+                    continue
+                paths[source_id], metas[source_id] = ahead.result(source_id)
 
         log.info("  building %s", name)
         building = time.time()
-        with _still_going(f"building {name}"):
+        reading = sum(path.stat().st_size for path in paths.values() if path.is_file())
+        with progress.current().step(f"building {name}", reading or None, unit="input"):
             files, stats = self._build_files(name, paths, metas, options)
         finished = time.time()
         return {
@@ -477,30 +710,97 @@ class DataManager:
         manifest.update(updated)
 
     # setup
-    def setup(self, builds: list[str], options: dict | None = None, force: bool = False) -> list[dict]:
+    def setup(
+        self,
+        builds: list[str],
+        options: dict | None = None,
+        force: bool = False,
+        confirm: Callable[[dict[str, str]], bool] | None = None,
+    ) -> list[dict]:
+        """Install the core databases for these builds, and return what was built.
+
+        Every server is asked first whether it answers. If some don't, `confirm` is given why, by
+        source, and returns whether to carry on; saying no changes nothing. Without `confirm` setup
+        carries on. A database that fails doesn't stop the rest: its downloads are kept, and once
+        everything else is built SetupIncomplete says what failed. Running setup again builds only that.
+        """
         options = options or {}
         self._prepare_folders()
         with DataLock(self.data_dir / ".lock"):
             manifest = self.load_manifest()
-            manifest["builds"] = sorted(set(manifest.get("builds", [])) | set(builds))
+            wanted_builds = sorted(set(manifest.get("builds", [])) | set(builds))
+            plan = self._plan(wanted_builds)
+            todo = [name for name in plan if force or not self._installed(manifest, name)]
+            problems = self.check_sources(todo)
+            if problems and confirm is not None and not confirm(problems):
+                return []
+            if confirm is None:
+                for problem in problems.values():
+                    log.warning("No answer from a server, so what needs it will fail: %s", problem)
+            manifest["builds"] = wanted_builds
             self._save_manifest(manifest)
-            plan = self._plan(sorted(set(manifest["builds"])))
             began = time.monotonic()
             done = []
-            for number, name in enumerate(plan, 1):
-                if name in manifest["files"] and not force and all(p.exists() for p in self._artifact_paths(name, manifest["files"][name])):
-                    log.info("[%d/%d] %s is already installed", number, len(plan), name)
-                    continue
-                log.info("[%d/%d] %s", number, len(plan), name)
-                built = self._build(name, options)
-                self._publish(manifest, built)
-                log.info("  finished %s in %s", name, duration_label(built["seconds"]))
-                done.append({"artifact": name, "stats": built["stats"], "seconds": built["seconds"]})
-                self._cleanup_downloads(plan[number:])
-            self._cleanup_downloads([])
-            self._write_report("setup", {"builds": manifest["builds"], "installed": done})
+            failed: dict[str, str] = {}
+            # Every file is fetched from the start, a few at a time, so each database builds while later ones download.
+            with self._download_ahead(todo) as ahead:
+                for number, name in enumerate(plan, 1):
+                    if name not in todo:
+                        log.info("[%d/%d] %s is already installed", number, len(plan), name)
+                        continue
+                    log.info("[%d/%d] %s", number, len(plan), name)
+                    missing = [need for need in self._needs(name) if need in failed]
+                    if missing:
+                        failed[name] = f"it needs the {self._label(missing[0])}, which failed"
+                    else:
+                        try:
+                            built = self._build(name, options, ahead)
+                            self._publish(manifest, built)
+                        except Exception as exc:  # one database failing doesn't stop the rest
+                            failed[name] = str(exc) if isinstance(exc, VarShiftError) else f"{type(exc).__name__}: {exc}"
+                            log.debug("  %s failed", name, exc_info=True)
+                            self._drop_staged(name)
+                        else:
+                            log.info("  finished %s in %s", name, duration_label(built["seconds"]))
+                            done.append({"artifact": name, "stats": built["stats"], "seconds": built["seconds"]})
+                    if name in failed:
+                        log.error("  %s failed: %s", name, failed[name])
+                    # A failed database's files are kept, so the next run doesn't download them again.
+                    self._cleanup_downloads(plan[number:] + list(failed), keep=ahead.busy())
+            self._cleanup_downloads(list(failed))
+            self._write_report("setup", {"builds": manifest["builds"], "installed": done, "failed": failed})
             log.info("Setup finished in %s", duration_label(time.monotonic() - began))
+            if failed:
+                raise SetupIncomplete(done, failed, len(todo), {name: self._label(name) for name in failed})
             return done
+
+    def _needs(self, name: str) -> list[str]:
+        """The core databases this one is built from, besides its own downloads."""
+        artifact = self.catalog["artifacts"][name]
+        return [f"genome.{artifact['build']}"] if artifact["kind"] == "clinvar" else []
+
+    def _label(self, name: str) -> str:
+        """A database's name for people, with its build when that isn't in the name already."""
+        artifact = self.catalog["artifacts"].get(name, {})
+        title, build = artifact.get("title", name), artifact.get("build")
+        return f"{title} ({build})" if build and build not in title else title
+
+    def _drop_staged(self, name: str) -> None:
+        """Remove what a failed build left in staging. A genome there can take gigabytes."""
+        artifact = self.catalog["artifacts"][name]
+        staging = self.data_dir / STAGING_DIR
+        if artifact["kind"] == "genome":
+            leftovers = [staging / f"{artifact['build']}.fa", staging / f"{artifact['build']}.fa.fai"]
+        else:
+            leftovers = [staging / f"{name}.sqlite", staging / f"{name}.bw"]
+        for path in leftovers:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # still open somewhere; the next build of it replaces it
+
+    def _installed(self, manifest: dict, name: str) -> bool:
+        return name in manifest["files"] and all(path.exists() for path in self._artifact_paths(name, manifest["files"][name]))
 
     # advanced databases
 
@@ -987,25 +1287,6 @@ def _build_of_file(options: dict, builds: list[str], database) -> str:
     if chosen not in builds:
         raise SetupError(f"{database.title} is for {chosen}, but only {', '.join(builds)} is set up here")
     return chosen
-
-
-@contextmanager
-def _still_going(what: str):
-    """Some builds run for minutes with nothing to report. A line each minute shows they haven't stopped."""
-    began = time.monotonic()
-    finished = threading.Event()
-
-    def speak():
-        while not finished.wait(STILL_GOING_EVERY):
-            log.info("    still %s, %s so far", what, duration_label(time.monotonic() - began))
-
-    speaker = threading.Thread(target=speak, daemon=True)
-    speaker.start()
-    try:
-        yield
-    finally:
-        finished.set()
-        speaker.join()
 
 
 def _source_changed(entry: dict, source_id: str, url: str, remote: RemoteInfo) -> bool:

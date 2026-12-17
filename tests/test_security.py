@@ -150,11 +150,13 @@ class SourceRules(unittest.TestCase):
         catalog = json.loads((SRC / "data" / "sources.json").read_text(encoding="utf-8"))
         hosts = set(catalog["allowed_hosts"])
         for name, source in catalog["sources"].items():
-            for key in ("url", "list_url", "md5_url", "md5_list", "url_template"):
-                if key in source:
-                    parts = urlsplit(source[key])
-                    self.assertEqual(parts.scheme, "https", name)
-                    self.assertIn(parts.hostname, hosts, name)
+            # A second address is downloaded from just as the first is, so it is held to the same rules.
+            for address in [source, *source.get("mirrors", [])]:
+                for key in ("url", "list_url", "md5_url", "md5_list", "url_template"):
+                    if key in address:
+                        parts = urlsplit(address[key])
+                        self.assertEqual(parts.scheme, "https", name)
+                        self.assertIn(parts.hostname, hosts, name)
             self.assertGreater(source["max_mb"], 0, name)
             self.assertTrue(source.get("license"), f"{name} has no licence note")
 

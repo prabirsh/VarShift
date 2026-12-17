@@ -12,9 +12,12 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from tests.helpers import RecordingProgress
+from varshift import progress
 from varshift.errors import SetupError
 from varshift.pipeline import fetch
-from varshift.pipeline.fetch import Fetcher, duration_label, md5_from_list
+from varshift.pipeline.fetch import Fetcher, md5_from_list
+from varshift.progress import duration_label
 
 BODY = b"".join(b"line %06d of the source file\n" % i for i in range(60000))
 GZIPPED = gzip.compress(BODY, mtime=0)
@@ -155,20 +158,31 @@ class Downloads(unittest.TestCase):
             test_gzip.assert_called_once()
 
     def test_a_long_download_says_how_far_it_has_got(self):
-        with mock.patch.object(fetch, "PROGRESS_EVERY", 0), self.assertLogs("varshift.fetch", "INFO") as logs:
+        with mock.patch.object(progress, "LOG_EVERY", 0), self.assertLogs("varshift.progress", "INFO") as logs:
             self.fetcher.download(f"{self.base}/plain.txt", self.root / "k", 10**8)
-        self.assertRegex(logs.output[0], r"plain\.txt: \d+% of 2 MB, \d.*/s, about .* left")
+        self.assertRegex("\n".join(logs.output), r"plain\.txt: \d+% of 1\.8 MB, \d.*/s, about .* left")
+        self.assertRegex(logs.output[-1], r"plain\.txt: 100% of 1\.8 MB")
 
     def test_a_long_stream_says_how_far_it_has_got(self):
-        with mock.patch.object(fetch, "PROGRESS_EVERY", 0), self.assertLogs("varshift.fetch", "INFO") as logs:
+        with mock.patch.object(progress, "LOG_EVERY", 0), self.assertLogs("varshift.progress", "INFO") as logs:
             with self.fetcher.stream(f"{self.base}/plain.txt", 10**8) as stream:
                 while stream.read(65536):
                     pass
-        self.assertRegex(logs.output[-1], r"plain\.txt: 100% of 2 MB")
+        self.assertRegex(logs.output[-1], r"plain\.txt: 100% of 1\.8 MB")
 
     def test_a_short_transfer_stays_quiet(self):
-        with self.assertNoLogs("varshift.fetch", "INFO"):
+        with self.assertNoLogs("varshift.progress", "INFO"):
             self.fetcher.download(f"{self.base}/plain.txt", self.root / "l", 10**8)
+
+    def test_a_transfer_is_a_step_of_the_command_running_it(self):
+        with RecordingProgress() as running:
+            self.fetcher.download(f"{self.base}/plain.txt", self.root / "m", 10**8)
+            with self.fetcher.stream(f"{self.base}/data.gz", 10**8) as stream:
+                while stream.read(65536):
+                    pass
+        made = [(step.label, step.unit, step.done, step.total) for step in running.made]
+        self.assertEqual(made, [("plain.txt", "bytes", len(BODY), len(BODY)), ("data.gz", "bytes", len(GZIPPED), len(GZIPPED))])
+        self.assertEqual(running._steps, [], "each step ended with its transfer")
 
     def test_a_file_over_its_size_limit_is_refused(self):
         with self.assertRaises(SetupError):

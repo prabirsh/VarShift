@@ -146,18 +146,28 @@ Each `varshift` command then takes about 2 seconds in WSL. See [the measurements
 
 **Time:** about 45 minutes for one build on a 2-core laptop with a 2 MB/s connection, and an estimated 1.5 hours for both. See [the time for each step](benchmarks.md#setup-time). Plug the laptop in and keep it awake.
 
-**While it runs,** it always says what it is doing. Every long download prints how far it has got, its speed and the time left, and every long build says once a minute that it is still going. So more than a few minutes of silence means something is wrong.
+**While it runs,** it always says what it is doing. At a terminal, the bottom line is rewritten every second with each download and build under way: how far it has got, its speed and the time left. Builds count how much of their input files they have read. Sent to a log file, the same line is written every 10 seconds while it changes. So more than a few minutes of silence means something is wrong.
 
 ```text
 [5/6] clinvar.hg19
   downloading ClinVar GRCh37 VCF (191.4 MB)
     clinvar.vcf.gz: 40% of 191 MB, 2.4 MB/s, about 48 s left
   building clinvar.hg19
-    still building clinvar.hg19, 1 min so far
+    building clinvar.hg19: 41%, about 6 min left
   finished clinvar.hg19 in 20 min
 ```
 
-**If it stops,** or you stop it with Ctrl+C, run the same command again. It resumes partial downloads and skips anything already built. If the data folder isn't the one it offers, give it with `data=`.
+**Several files at once:** setup starts fetching every file it needs at the start, three at a time, and builds the databases one by one, each as soon as its files are in. So building one database overlaps downloading the next. It first asks each server how large its file is and stops before downloading anything if the disk can't hold them all, saying how much room it needs. `update` and `add` fetch one database's files at once.
+
+**Slow or stuck connections:** a large file comes in pieces over several connections at once where the server allows it: four for GitHub and Amazon's storage, two for NCBI and EBI, and one for UCSC, which asks for that, and every other server. A connection silent for 20 seconds is closed and opened again where it stopped. A download gives up only after 6 tries in a row bring nothing new, and then names the server.
+
+**Every server is asked first:** before downloading anything, setup asks each server it needs whether it answers, eight at a time, waiting up to 60 seconds for each. If one doesn't, setup names it and says why, such as `UniProt human reference proteome: ftp.uniprot.org refused the connection`. At a terminal it then asks `Carry on with the rest?`, where `no` installs nothing. From a script it carries on.
+
+**Second addresses:** the UCSC references also come from UCSC's own copy on Amazon's storage, and UniProt from EBI's copy. A second address is used only when the first doesn't answer, whether before the download or part way through it. A copy is checked against the checksum list published beside it, so a file that fails the check is removed, never used. A file missing from its first address isn't fetched from a copy, since that can mean a new release the copy doesn't have yet.
+
+**If one database fails,** setup builds the others anyway, keeps the failed one's downloads, and ends with one line saying what is left, such as `Built 5 of 6. UniProt and Pfam failed: UniProt human reference proteome: ftp.uniprot.org refused the connection. To finish it: varshift setup build=hg19`. Run that command later. It builds only what is missing, from the files it kept. The exit code is 1, and the advanced databases you chose and the known-variant self-test wait for that run.
+
+**If it stops,** or you stop it with Ctrl+C, run the same command again. It resumes partial downloads, including the pieces already fetched, and skips anything already built. If the data folder isn't the one it offers, give it with `data=`.
 
 At the end it runs the known-variant self-test. You want all of them to pass: `5 of 5 known variants passed` on hg19 alone.
 
@@ -325,6 +335,8 @@ On GitHub, go to **Settings**, then **Code security**, and turn on **Private vul
 | `... is a Windows drive seen from WSL` | Run that `setup`, `update` or `add` from PowerShell, with the folder's Windows path. WSL then reads the same folder. `varshift update check` works in WSL |
 | `no VarShift data in ...` | Run `varshift setup`, or add `data=FOLDER`. To try VarShift first with no download, run `varshift demo`, or `varshift` on its own and choose the demo data |
 | `not enough disk space` | Free up space, or choose another folder with `data=`. In WSL a folder under `/mnt/` works but is slower |
+| `These servers did not answer` | A server is down or slow right now. Answer `no` to install nothing and try later, or `yes` to build the rest now and finish the others later |
+| `Built 5 of 6. ... failed: ...` | Setup built what it could. Run the command at the end of the line later: it builds only what failed, from the files already downloaded |
 | `another setup or update is running` | Wait for it. If nothing is running, run the command again: a leftover lock from a stopped run clears itself |
 | `Did you mean: ...` | VarShift couldn't read the description as written, and these are what it probably meant. Run the one you meant. At a terminal, with no `out=` or `format=`, it would have asked |
 | `Not sure of the format?` | Nothing near it could be found. `varshift examples` shows every form that works |
