@@ -106,6 +106,10 @@ class Unreachable(SetupError):
     """
 
 
+class NoSpace(SetupError):
+    """The disk lacks room for what is about to be downloaded or built."""
+
+
 @dataclass(frozen=True)
 class Unanswered:
     """Why a server can't be used right now, in a few words, and whether another address for the file may work."""
@@ -749,7 +753,7 @@ def check_free_space(folder: Path, needed: int, what: str = "the next file") -> 
     free = shutil.disk_usage(folder).free
     margin = max(needed // 2, 16 * 1024**2)
     if free < needed + margin:
-        raise SetupError(f"not enough disk space in {folder}: {progress.size_text(free)} free, about {progress.size_text(needed + margin)} needed for {what}")
+        raise NoSpace(f"not enough disk space in {folder}: {progress.size_text(free)} free, about {progress.size_text(needed + margin)} needed for {what}")
 
 
 def _checksums(path: Path) -> tuple[str, str]:

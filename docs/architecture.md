@@ -39,7 +39,9 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `pipeline/builders.py`, `pipeline/advanced_builders.py` | Turn source files into databases |
 | `pipeline/updatecheck.py` | The background half of the update notice |
 | `pipeline/background.py` | The background updater: `varshift update background`, at low priority, recording what it did |
+| `pipeline/runlog.py` | The log each `setup`, `update`, `add` and background update keeps in `reports/`, with the traceback of anything that failed |
 | `pipeline/changes.py` | What an update changed, compared with the database in use |
+| `pipeline/fingerprint.py` | The content fingerprint of a database: a SHA-256 over its tables and rows, the same for two builds of the same release |
 | `pipeline/benchmark.py` | Measure speed and memory on this computer |
 | `pipeline/manager.py` | First setup, updates, rollback, checksums |
 | `pipeline/selftest.py`, `data/known_variants.json` | Known variants, checked after setup and before each update |
@@ -50,7 +52,7 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 
 ```text
 varshift-data/
-  manifest.json          what is installed: which file is in use, versions, sizes, SHA-256 of each file, sources, licences
+  manifest.json          what is installed: which file is in use, versions, sizes, SHA-256 of each file, each database's content fingerprint, sources, licences
   genome/hg19.fa, .fai   uncompressed, for fast random access
   genome/hg38.fa, .fai
   db/                    each name also carries its version, as in clinvar.hg19.2026-11-08.sqlite
@@ -64,7 +66,7 @@ varshift-data/
   scores/                phyloP, if you added it, as the original bigWig files
   update_status.json     what the last update check found
   update_events.json     what background updates did, for the notice and varshift status
-  reports/               a report of each setup and update, and what each update changed
+  reports/               a report and a log of each setup and update, and what each update changed; the last 20 logs are kept
 ```
 
 One file per source and build means a weekly update replaces only what changed. A new version is written under a new name and switched in by saving the manifest, so a process already running keeps the file it opened, and an update never disturbs it.
@@ -88,6 +90,10 @@ One file per source and build means a weekly update replaces only what changed. 
 **Why no merged verdict?** BRAF V600E shows why: ClinVar's aggregate says "Conflicting classifications of pathogenicity", while cancer sources call it oncogenic. A single merged answer would hide that disagreement.
 
 **Why does the 3' rule cross exon-intron junctions?** To match how ClinVar names variants. The consequence check looks at both ends of a repeat, so a deletion that could sit on a splice site reports that, on either strand.
+
+**Why fingerprint a database's rows and not its file?** Two builds of the same release hold the same rows but rarely the same bytes: SQLite lays out pages, free space and statistics as it goes. A SHA-256 of the file says whether a download arrived whole. The content fingerprint says whether two databases hold the same data, which is what a weekly update applied as a list of changes must prove before it is used. Genomes and chain files are installed once and never patched, so they have only the file's SHA-256.
+
+**Why does a traceback go only into the log?** The message on screen says what went wrong and what to do next. A traceback there tells most people nothing and alarms some. The log keeps it for whoever looks into the problem, with the home folder written as `~` so it can be sent with a report.
 
 **Why does setup carry on past a failed database?** A home connection meets a server that is down for an hour more often than one that stays down. Stopping at the first failure threw away the rest of a 45-minute setup. Carrying on, keeping the failed database's downloads and building only what is missing next time costs nothing on a run that works. Second addresses are used only for a server that doesn't answer, never for a missing file or a failed checksum, which a copy can't put right.
 

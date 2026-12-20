@@ -42,6 +42,7 @@ With `updates=on`, once `varshift annotate` or the guided start has finished and
 - A release you went back from with `varshift rollback` is left alone. `varshift update` still applies it when you run it.
 - From WSL, a data folder on a Windows drive isn't updated, as with `varshift update`: the notice says once to update from PowerShell.
 - If it is stopped part way, by a restart or a closed laptop, the current data is untouched, and the next run uses the finished download again.
+- Each run keeps a log in the data folder's `reports/`, named `background-` and the time, since nothing is on a screen. `varshift doctor` shows the last run, the last failure and the log of each.
 
 What an update in the background did is told the same way. An update or a failure is told once:
 
@@ -78,7 +79,9 @@ flowchart TD
     COMPARE ==> SWITCH["Switch to the new file; keep the old one beside it"]
 ```
 
-Any failure leaves what is installed untouched. Each run writes a report to `reports/` in the data folder.
+Any failure leaves what is installed untouched. Each run writes a report and a log to `reports/` in the data folder. `varshift update check` changes nothing, so it keeps no log.
+
+Each new build's content fingerprint, a SHA-256 over its tables and rows, is kept in `manifest.json`. Two builds of the same release have the same one, so it can show that a database changed in place holds exactly what a fresh build would. A database installed before fingerprints were kept gets one at the end of the next update, once, which adds about a minute for hg19, most of it for ClinVar.
 
 "Has this file changed?" is answered from the file's ETag and date. A server that sends neither, or dates the file with the moment you asked, as ClinGen does for its gene-validity file, can't say. Such a file counts as changed once a week, so it is read again weekly rather than on every check.
 

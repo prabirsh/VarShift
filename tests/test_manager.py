@@ -167,7 +167,8 @@ class Lifecycle(WithServer):
         made = [(step.label, step.unit, step.done == step.total) for step in running.made]
         # The two files come in at once, so either may start first.
         self.assertEqual(sorted(made[:2]), [("civic_evidence.tsv.gz", "bytes", True), ("civic_variants.tsv.gz", "bytes", True)])
-        self.assertEqual(made[2:], [("building civic", "input", True)], "a build is counted through all of its input")
+        self.assertEqual(made[2:3], [("building civic", "input", True)], "a build is counted through all of its input")
+        self.assertEqual(made[3:], [("checking the content of civic", "input", True)], "its fingerprint is counted through all of its rows")
 
     def _clinvar_rows(self, build="hg19"):
         store = DataStore(self.data)

@@ -117,6 +117,9 @@ class SourceRules(unittest.TestCase):
             "builders.py": {"folder"},
             # Only a table name that is a plain lowercase word; tests/test_changes.py checks the others are skipped.
             "changes.py": {"table"},
+            # Table and column names read from the database's own schema, each quoted as an identifier by
+            # _quote; tests/test_fingerprint.py checks names holding quotes and spaces.
+            "fingerprint.py": {"_quote", "table", "map", "names", "order"},
         }
         for path, tree in sources():
             for node in ast.walk(tree):

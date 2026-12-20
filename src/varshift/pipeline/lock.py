@@ -56,6 +56,19 @@ class DataLock:
     def __exit__(self, *exc):
         self.path.unlink(missing_ok=True)
 
+    @classmethod
+    def holder(cls, path: Path) -> dict | None:
+        """What a lock file says of its holder, for varshift doctor, or None when there is no lock.
+
+        `active` says whether the holder is still at work. A lock whose holder is gone is taken
+        over by the next setup or update, so it needs nothing from you.
+        """
+        lock = cls(path)
+        holder = lock._holder()
+        if holder.get("gone"):
+            return None
+        return {**holder, "active": not lock._gone(holder)}
+
     def _create(self) -> bool:
         """Make the lock file, or return False if one is there."""
         try:

@@ -20,6 +20,7 @@ from .. import updates
 from ..config import is_windows_mount
 from ..errors import VarShiftError
 from ..progress import size_text
+from . import runlog
 from .manager import DataManager, LockHeld, UpdateItem, download_total
 
 log = logging.getLogger("varshift.data")
@@ -38,9 +39,18 @@ AGAIN = "It tries again after your next run."
 
 
 def run_background(data_dir: Path, manager: DataManager | None = None) -> int:
-    """Update the data folder unattended. Returns 0, or 1 when something failed."""
+    """Update the data folder unattended. Returns 0, or 1 when something failed.
+
+    Nothing is on a screen, so the run's log, in the data folder's reports, is where to look
+    afterwards; each failure it records names that log.
+    """
     lower_priority()
     data_dir = Path(data_dir)
+    with runlog.run_log(data_dir, "background") as log_path:
+        return _run(data_dir, manager, str(log_path) if log_path else "")
+
+
+def _run(data_dir: Path, manager: DataManager | None, log_path: str) -> int:
     if is_windows_mount(data_dir):
         _problem(
             data_dir,
@@ -48,6 +58,7 @@ def run_background(data_dir: Path, manager: DataManager | None = None) -> int:
             "the data folder is on a Windows drive, where building from WSL is slow and can run out of memory",
             "Update from PowerShell instead, which uses the same folder: varshift update",
             TELL_DRIVE_AGAIN,
+            log_path,
         )
         return 1
     manager = manager or DataManager(data_dir)
@@ -56,18 +67,24 @@ def run_background(data_dir: Path, manager: DataManager | None = None) -> int:
         needed, free = _space_needed(manager, due), shutil.disk_usage(manager.data_dir).free
         if free >= needed:
             return True
-        _problem(data_dir, "space", f"not enough free space: it needs about {size_text(needed)}, and {size_text(free)} is free", AGAIN)
+        _problem(data_dir, "space", f"not enough free space: it needs about {size_text(needed)}, and {size_text(free)} is free", AGAIN, log_path=log_path)
         return False
 
     try:
         items = manager.update(prepare=True, confirm=room_for, hold=updates.recent_failures(data_dir), keep_undone=True)
     except LockHeld:
-        return 0  # a setup or update is already at work here; the next start looks again
+        log.info("a setup or update is already running here; this start does nothing")
+        return 0  # the next start looks again
     except (VarShiftError, OSError) as exc:
-        _problem(data_dir, "error", str(exc), AGAIN)
+        runlog.trace("background update stopped", exc)
+        _problem(data_dir, "error", str(exc), AGAIN, log_path=log_path)
         return 1
     titles = {name: artifact.get("title") or name for name, artifact in manager.catalog["artifacts"].items()}
-    updates.record_events(data_dir, updates.update_events(data_dir, items, manager.load_manifest(), titles))
+    events = updates.update_events(data_dir, items, manager.load_manifest(), titles)
+    for event in events:
+        if event["kind"] == "failed" and log_path:
+            event["log"] = log_path
+    updates.record_events(data_dir, events)
     # What still waits, for the notice. A source that couldn't be reached keeps what the last check said.
     earlier = {entry.get("artifact"): entry for entry in updates.read_status(data_dir).get("items", []) if isinstance(entry, dict)}
     unreached = [earlier[item.artifact] for item in items if item.error and item.artifact in earlier]
@@ -114,8 +131,11 @@ def _space_needed(manager: DataManager, due: list[UpdateItem]) -> int:
     return int((downloads + builds) * (1 + SPACE_MARGIN))
 
 
-def _problem(data_dir: Path, about: str, reason: str, then: str, every: timedelta = TELL_AGAIN) -> None:
-    """Save a problem with the whole run as a failed event, told once rather than at every start."""
+def _problem(data_dir: Path, about: str, reason: str, then: str, every: timedelta = TELL_AGAIN, log_path: str = "") -> None:
+    """Save a problem with the whole run as a failed event, told once rather than at every start.
+
+    `log_path` is the run's log, for varshift doctor.
+    """
     log.error("background update stopped: %s", reason)
     event = {
         "kind": "failed",
@@ -126,6 +146,8 @@ def _problem(data_dir: Path, about: str, reason: str, then: str, every: timedelt
         "reason": reason,
         "then": then,
     }
+    if log_path:
+        event["log"] = log_path
     try:
         updates.record_once(data_dir, event, every)
     except OSError:

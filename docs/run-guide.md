@@ -288,7 +288,7 @@ varshift changes
 varshift rollback
 ```
 
-`varshift changes` shows what each update changed, such as how many ClinVar variants were reclassified, and where the list of them is. To automate updates, see [updates.md](updates.md).
+`varshift changes` shows what each update changed, such as how many ClinVar variants were reclassified, and where the list of them is. `varshift doctor` ends with the state of updates: the last check, the last run and its log, the last failure, the schedule, and whether a setup or update is running. To automate updates, see [updates.md](updates.md).
 
 ## 8. Measure accuracy on your own data
 
@@ -337,6 +337,7 @@ On GitHub, go to **Settings**, then **Code security**, and turn on **Private vul
 | `not enough disk space` | Free up space, or choose another folder with `data=`. In WSL a folder under `/mnt/` works but is slower |
 | `These servers did not answer` | A server is down or slow right now. Answer `no` to install nothing and try later, or `yes` to build the rest now and finish the others later |
 | `Built 5 of 6. ... failed: ...` | Setup built what it could. Run the command at the end of the line later: it builds only what failed, from the files already downloaded |
+| `The full log is in ...` | Every `setup`, `update` and `add` keeps a log in the data folder's `reports/`. Do the step printed above it first. If the problem comes back, send the log with your report: it holds no variants, and your home folder is written as `~` |
 | `another setup or update is running` | Wait for it. If nothing is running, run the command again: a leftover lock from a stopped run clears itself |
 | `Did you mean: ...` | VarShift couldn't read the description as written, and these are what it probably meant. Run the one you meant. At a terminal, with no `out=` or `format=`, it would have asked |
 | `Not sure of the format?` | Nothing near it could be found. `varshift examples` shows every form that works |

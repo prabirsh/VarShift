@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -33,7 +34,8 @@ from ..genome import Genome, open_build_genome
 from ..progress import duration_label
 from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file, read_manifest
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
-from . import advanced_builders, builders, changes
+from . import advanced_builders, builders, changes, runlog
+from .fingerprint import fingerprint
 from .fetch import CHUNK, Fetcher, RemoteInfo, Unreachable, check_free_space, md5_from_list
 from .lock import DataLock, LockHeld
 
@@ -484,8 +486,9 @@ class DataManager:
         reading = sum(path.stat().st_size for path in paths.values() if path.is_file())
         with progress.current().step(f"building {name}", reading or None, unit="input"):
             files, stats = self._build_files(name, paths, metas, options)
+        content = self._fingerprint(name, files[0])
         finished = time.time()
-        return {
+        built = {
             "name": name,
             "files": files,
             "stats": stats,
@@ -493,6 +496,48 @@ class DataManager:
             "seconds": round(finished - started, 1),
             "build_seconds": round(finished - building, 1),
         }
+        if content:
+            built["fingerprint"] = content
+        return built
+
+    def _fingerprint(self, name: str, path: Path, kind: str | None = None) -> str | None:
+        """The content fingerprint of a database, or None for a genome, a chain file or a file that isn't SQLite.
+
+        Those are installed once and are what their files are, so their SHA-256 says it all.
+        """
+        kind = kind or self.catalog["artifacts"][name]["kind"]
+        if kind in FIXED_KINDS or path.suffix != ".sqlite":
+            return None
+        began = time.time()
+        with progress.current().step(f"checking the content of {name}", None, unit="input") as step:
+            content = fingerprint(path, step)
+        # Into the run's log only: on screen the step above shows it.
+        runlog.note(f"  {name}: content fingerprint {content}, taken in {time.time() - began:.1f} s")
+        return content
+
+    def _fingerprint_missing(self, manifest: dict) -> None:
+        """Give a database installed before fingerprints its own, once, so a later delta can check it.
+
+        One that can't be read is left for the next update; doctor verify is what checks files.
+        """
+        taken = {}
+        for name, entry in manifest["files"].items():
+            if entry.get("fingerprint"):
+                continue
+            path = self._artifact_paths(name, entry)[0]
+            kind = self.catalog["artifacts"].get(name, {}).get("kind") or entry.get("kind")
+            if kind is None or not path.is_file():
+                continue
+            try:
+                content = self._fingerprint(name, path, kind)
+            except (sqlite3.Error, OSError) as exc:
+                log.warning("  could not take the content fingerprint of %s: %s", name, exc)
+                continue
+            if content:
+                taken[name] = content
+        if taken:
+            files = {name: {**entry, "fingerprint": taken[name]} if name in taken else entry for name, entry in manifest["files"].items()}
+            self._commit(manifest, {**manifest, "files": files})
 
     def _build_files(self, name: str, paths: dict, metas: dict, options: dict) -> tuple[list[Path], dict]:
         artifact = self.catalog["artifacts"][name]
@@ -649,6 +694,7 @@ class DataManager:
             "stats": built["stats"],
             # The download isn't counted: it depends on the connection, so it can't predict the next one.
             "build_seconds": built.get("build_seconds", built["seconds"]),
+            **({"fingerprint": built["fingerprint"]} if built.get("fingerprint") else {}),
         }
 
     def _publish(self, manifest: dict, built: dict, run: str | None = None) -> None:
@@ -758,7 +804,7 @@ class DataManager:
                             self._publish(manifest, built)
                         except Exception as exc:  # one database failing doesn't stop the rest
                             failed[name] = str(exc) if isinstance(exc, VarShiftError) else f"{type(exc).__name__}: {exc}"
-                            log.debug("  %s failed", name, exc_info=True)
+                            runlog.trace(f"{name} failed", exc)
                             self._drop_staged(name)
                         else:
                             log.info("  finished %s in %s", name, duration_label(built["seconds"]))
@@ -768,7 +814,7 @@ class DataManager:
                     # A failed database's files are kept, so the next run doesn't download them again.
                     self._cleanup_downloads(plan[number:] + list(failed), keep=ahead.busy())
             self._cleanup_downloads(list(failed))
-            self._write_report("setup", {"builds": manifest["builds"], "installed": done, "failed": failed})
+            self._write_report("setup", {"builds": manifest["builds"], "installed": done, "failed": failed, "log": runlog.current()})
             log.info("Setup finished in %s", duration_label(time.monotonic() - began))
             if failed:
                 raise SetupIncomplete(done, failed, len(todo), {name: self._label(name) for name in failed})
@@ -837,7 +883,7 @@ class DataManager:
                 self._publish(manifest, built)
                 done.append({"artifact": artifact, "stats": built["stats"], "seconds": built["seconds"]})
             self._cleanup_downloads([])
-            self._write_report("add", {"database": database.name, "installed": done})
+            self._write_report("add", {"database": database.name, "installed": done, "log": runlog.current()})
             return done
 
     def remove(self, name: str) -> list[str]:
@@ -877,11 +923,13 @@ class DataManager:
                 stored = entry.get("sources", {}).get(source_id)
                 if stored is None or self.catalog["sources"][source_id].get("url_template"):
                     continue
+                url = ""
                 try:
                     url = self._source_url(source_id)
                     remote = self.fetcher.head(url)
                 except SetupError as exc:
                     item.error = str(exc)
+                    runlog.trace(f"{name}: could not check {self.catalog['sources'][source_id]['name']} {url}".rstrip(), exc)
                     break
                 heard[source_id] = remote
                 checked[source_id] = (url, remote)
@@ -996,10 +1044,14 @@ class DataManager:
                     self._switch_prepared(manifest, item, run)
                 else:
                     self._apply_update(manifest, item, run, options, prepare=how != "build", newer=how == "prepare again")
+            if not check_only:
+                self._fingerprint_missing(manifest)
             self._cleanup_downloads([])
             self._prune_snapshots()
             self._sweep(manifest)
-            self._write_report("update", {"run": run, "items": [vars(i) for i in items]})
+            self._write_report("update", {"run": run, "check_only": check_only, "log": runlog.current(), "items": [vars(i) for i in items]})
+            for item in items:
+                runlog.note(f"{item.artifact}: {item.action}" + (f", {item.detail}" if item.detail else ""))
             return items
 
     def _apply_update(self, manifest: dict, item: UpdateItem, run: str, options: dict, prepare: bool = False, newer: bool = False) -> None:
@@ -1032,6 +1084,7 @@ class DataManager:
             item.action = "failed"
             item.detail = f"kept the current data: {exc}"
             log.error("  %s %s", name, item.detail)
+            runlog.trace(f"{name} failed", exc)
             for path in (self.data_dir / STAGING_DIR).iterdir():
                 path.unlink(missing_ok=True)
 

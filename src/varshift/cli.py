@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import json
 import logging
 import os
 import shutil
@@ -21,6 +23,7 @@ from .config import data_dir_and_source, default_data_dir, forget_setting, is_wi
 from .errors import DataError, InputError, ReferenceMismatch, ResolveError, SetupError, VarShiftError
 from .examples import render_examples
 from .output import ReportContext, ReportFolder, ScreenSink, default_folder, format_of, open_file_sink, render_card
+from .pipeline import runlog
 from .progress import Progress
 from .session import Session
 from .store import DataStore
@@ -61,6 +64,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         if exc.errno == errno.ENOMEM:
             print(_OUT_OF_MEMORY, file=sys.stderr)
+        _point_to_log(exc)
+        return 1
+    except Exception as exc:
+        # Something unforeseen in a setup, update or add: its log has the traceback, so point to that.
+        if getattr(exc, "log_path", None) is None:
+            raise
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        _point_to_log(exc)
         return 1
 
 
@@ -68,6 +79,28 @@ def _report(exc: VarShiftError) -> None:
     print(f"error: {exc}", file=sys.stderr)
     for line in getattr(exc, "tried", []):
         print(f"  tried {line}", file=sys.stderr)
+    _point_to_log(exc)
+
+
+def _point_to_log(exc: BaseException) -> None:
+    """After an error in a logged run: one next step chosen by the kind of error, then the log's path."""
+    from .pipeline.fetch import NoSpace, Unreachable
+    from .pipeline.lock import LockHeld
+
+    path = getattr(exc, "log_path", None)
+    if path is None:
+        return
+    if isinstance(exc, Unreachable):
+        step = "Check the internet connection, then run the same command again. It carries on where it stopped."
+    elif isinstance(exc, NoSpace) or getattr(exc, "errno", None) == errno.ENOSPC:
+        step = "Free some space, or move the data folder to a disk with more room and give it with data=."
+    elif isinstance(exc, (LockHeld, DataError)):
+        step = ""  # their message says what to do
+    else:
+        step = "If it happens again, please report it, with the log file below."
+    if step:
+        print(step, file=sys.stderr)
+    print(f"The full log is in {path}", file=sys.stderr)
 
 
 def _help(values: Values) -> int:
@@ -528,11 +561,14 @@ def _setup(values: Values) -> int:
         declined.append(problems)
         return False
 
-    with Progress.for_terminal():
+    # The command that finishes a setup that built only part of what it should.
+    again = " ".join(["varshift setup", f"build={build}", *(f"with={name}" for name in with_names), *(f"accept={name}" for name in sorted(accepted))])
+    with Progress.for_terminal(), runlog.run_log(data_dir, "setup") as log_path:
         try:
             manager.setup(builds, {}, values.has("rebuild"), confirm=confirm if interactive else None)
         except SetupIncomplete as incomplete:
             unfinished = incomplete
+            runlog.note(unfinished.summary(again))
         else:
             unfinished = None
             if not declined:
@@ -543,8 +579,9 @@ def _setup(values: Values) -> int:
         return 1
     if unfinished is not None:
         # The advanced databases and the check with known variants wait for the core to be whole.
-        again = " ".join(["varshift setup", f"build={build}", *(f"with={name}" for name in with_names), *(f"accept={name}" for name in sorted(accepted))])
         print(f"\n{unfinished.summary(again)}", file=sys.stderr)
+        if log_path is not None:
+            print(f"The full log is in {log_path}", file=sys.stderr)
         return 1
     print(f"\nInstalled into {data_dir}. Checking it with known variants.", file=sys.stderr)
     values.options["data"] = str(data_dir)
@@ -574,7 +611,7 @@ def _add(values: Values) -> int:
             print("Nothing was changed.")
             return 1
     options = {"accepted": accepted, "file": values.get("file"), "scope": values.get("scope"), "chrom": values.items("chrom"), "build": values.get("build")}
-    with Progress.for_terminal():
+    with Progress.for_terminal(), runlog.run_log(data_dir, "add"):
         done = DataManager(data_dir).add(database.name, options)
     for item in done:
         print(f"{item['artifact']}: {item['stats'].get('rows', 'installed')} rows, {item['seconds']} s")
@@ -647,7 +684,9 @@ def _update(values: Values) -> int:
         return False
 
     asking = sys.stdin.isatty() and not values.has("yes") and not values.has("check")
-    with Progress.for_terminal():
+    # A check changes nothing and shows all it finds, so only a real update keeps a log.
+    logged = contextlib.nullcontext() if values.has("check") else runlog.run_log(data_dir, "update")
+    with Progress.for_terminal(), logged as log_path:
         items = manager.update(values.items("approve"), check_only=values.has("check"), confirm=confirm if asking else None)
     failed = False
     updated = 0
@@ -669,6 +708,8 @@ def _update(values: Values) -> int:
         print(f"\n{waiting} new, nothing changed.")
     else:
         print(f"\n{updated} updated, {waiting} waiting for you.")
+    if failed and log_path is not None:
+        print(f"The full log is in {log_path}")
     return 1 if failed else 0
 
 
@@ -803,7 +844,78 @@ def _doctor(values: Values) -> int:
             label = "PROBLEM" if not passed else ("ok" if detail == "ok" else "unchecked")
             print(f"{label:9} {file_name}: {detail}")
             problems += not passed
+    for line in _updates_section(data_dir):
+        print(line)
     return 1 if problems else 0
+
+
+# Doctor's Updates section: what each update outcome is called, in the order they are listed.
+_OUTCOMES = {
+    "updated": "updated",
+    "prepared": "prepared",
+    "failed": "failed",
+    "error": "failed",
+    "needs_approval": "waiting",
+    "available": "waiting",
+    "held": "held back",
+    "skipped": "skipped",
+    "none": "up to date",
+}
+
+
+def _updates_section(data_dir: Path) -> list[str]:
+    """The last check, run and failure, the schedule, and who holds the lock, if anyone."""
+    from .pipeline.lock import DataLock
+    from .updates import last_failure, local_time
+
+    def row(label: str, text: str) -> str:
+        return f"  {label:<14}{text}"
+
+    lines = ["", "Updates"]
+    status = read_status(data_dir)
+    if status.get("checked_at"):
+        waiting = len(status.get("items", []))
+        found = f"{waiting} new version{'' if waiting == 1 else 's'} waiting" if waiting else "nothing new"
+        lines.append(row("Last check", f"{local_time(status['checked_at'])}, {found}"))
+    else:
+        lines.append(row("Last check", "not run yet"))
+    lines.append(row("Last run", _last_run(data_dir)))
+    lines.append(row("Last failure", last_failure(data_dir) or "none in the last 30 days"))
+    lines.append(row("Schedule", schedule.describe(data_dir) or "none"))
+    holder = DataLock.holder(data_dir / ".lock")
+    if holder is None:
+        lock = "free"
+    elif not isinstance(holder.get("pid"), int):
+        lock = "held, by a run still writing its name" if holder["active"] else f"a lock no run holds; the next setup or update clears it ({data_dir / '.lock'})"
+    else:
+        who = f"process {holder['pid']}" + (f" on {holder['system']}" if holder.get("system") else "") + (f", since {holder['since']}" if holder.get("since") else "")
+        lock = f"held by {who}" if holder["active"] else f"left by {who}, which has ended; the next setup or update clears it"
+    lines.append(row("Lock", lock))
+    return lines
+
+
+def _last_run(data_dir: Path) -> str:
+    """When the last update ran, what came of it, and its log. A check, which changes nothing, doesn't count."""
+    from .updates import local_time
+
+    for report in sorted((data_dir / "reports").glob("update-*.json"), reverse=True):
+        try:
+            body = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict) or body.get("check_only"):
+            continue
+        counts: dict[str, int] = {}
+        for item in body.get("items", []):
+            word = _OUTCOMES.get(item.get("action") if isinstance(item, dict) else None, "other")
+            counts[word] = counts.get(word, 0) + 1
+        order = [*dict.fromkeys(_OUTCOMES.values()), "other"]
+        outcome = ", ".join(f"{counts[word]} {word}" for word in order if word in counts) or "nothing to update"
+        text = f"{local_time(str(body.get('time', '')))}, {outcome}"
+        log = body.get("log")
+        # The run's own log, named in its report; gone once 20 newer runs have kept theirs.
+        return f"{text}. Log: {log}" if isinstance(log, str) and Path(log).is_file() else text
+    return "none yet"
 
 
 def _selftest(values: Values) -> int:

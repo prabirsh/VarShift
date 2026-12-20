@@ -218,6 +218,25 @@ def event_lines(data_dir: Path) -> list[str]:
     return lines
 
 
+def last_failure(data_dir: Path) -> str | None:
+    """The newest failed background update of the last 30 days, in words with when and its log, or None."""
+    now = datetime.now(timezone.utc)
+    failed = [event for event in _read_events(data_dir) if event["kind"] == "failed" and not _older(event, now)]
+    if not failed:
+        return None
+    event = max(failed, key=lambda event: event["time"])
+    text = f"{local_time(event['time'])}, {_event_text(event).rstrip('.')}"
+    return f"{text}. Log: {event['log']}" if isinstance(event.get("log"), str) and event["log"] else text
+
+
+def local_time(stamp: str) -> str:
+    """A saved UTC time as this computer's local time, to the minute; the text as saved if it isn't one."""
+    try:
+        return f"{_local(stamp):%Y-%m-%d %H:%M}"
+    except ValueError:
+        return stamp
+
+
 def _tell_news(data_dir: Path) -> list[str]:
     """Updates and failures not yet told, then marked told."""
     news = [event for event in _read_events(data_dir) if not event.get("seen") and event.get("kind") in ("switched", "failed")]
