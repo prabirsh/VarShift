@@ -292,6 +292,8 @@ class Fetcher:
         record = _load_json(meta_path)
         if partial.exists() and record.get("fingerprint") != remote.fingerprint():
             partial.unlink()  # the file changed on the server; a resume would mix two versions
+        elif partial.exists() and "pieces" not in record and remote.size and partial.stat().st_size >= remote.size:
+            partial.unlink()  # its size says whole, but pieces stopped before the first was recorded look the same
         if not partial.exists():
             record = {}
         record.update(fingerprint=remote.fingerprint(), url=url)
@@ -379,6 +381,9 @@ class Fetcher:
         size = remote.size or 0
         pieces = [(start, min(start + PIECE_SIZE, size) - 1) for start in range(0, size, PIECE_SIZE)]
         done = _pieces_done(partial, record, pieces)
+        # Recorded before the file gets its full size, since from then on its size says nothing about what arrived.
+        record.update(piece_size=PIECE_SIZE, pieces=sorted(done))
+        _save_json(meta_path, record)
         with open(partial, "r+b" if partial.exists() else "wb") as out:
             out.truncate(size)
         todo: queue.SimpleQueue[int] = queue.SimpleQueue()
@@ -404,7 +409,7 @@ class Fetcher:
                 moving.pop(index, None)
                 finished += end - start + 1
                 done.add(index)
-                record.update(piece_size=PIECE_SIZE, pieces=sorted(done))
+                record["pieces"] = sorted(done)
                 _save_json(meta_path, record)
                 step.advance(finished + sum(moving.values()))
 

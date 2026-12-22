@@ -23,6 +23,19 @@ GENOME_DIR = "genome"
 SCORE_DIR = "scores"
 SCHEMA_VERSION = 1
 
+# Answers kept in memory for the life of a DataStore. A store's view of the data is fixed when it opens:
+# the manifest is read once, files open read-only and immutable, and a database found missing stays
+# missing. So none of these can go stale. Each can be turned off, and tests/test_speed.py checks that
+# the answers are the same either way.
+CACHE_TRANSCRIPT_BINS = True  # the transcripts in each location bin, shared by neighbouring records
+CACHE_GENE_ROWS = True  # gene and protein rows, shared by records in the same gene
+CACHE_GENOME_CHECK = True  # whether a build's genome is installed, asked for every record
+_BINS_KEPT = 256
+_BINS_PER_QUERY = 16  # a longer span reads its bins in one query and keeps none of them
+_NEIGHBOURS_BEFORE_KEEPING = 4  # lookups in a row in one 128 kb bin before its whole bins are read
+_GENE_ROWS_KEPT = 4096
+_ABSENT = object()
+
 
 _FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -220,6 +233,11 @@ class DataStore:
         self._score_files: dict[str, BigWig] = {}
         self.sql_log: list | None = None
         self._transcript_cache: dict[tuple[str, str, str, int], Transcript] = {}
+        self._bins: dict[tuple[str, str, int], tuple] = {}
+        self._last_leaf: tuple[str, str, int] | None = None
+        self._leaf_run = 0
+        self._gene_rows: dict[tuple, object] = {}
+        self._genome_checked: dict[str, bool] = {}
         self.gene_symbol = lru_cache(maxsize=4096)(self._gene_symbol)
         self._approved: dict[str, str] | None = None
 
@@ -248,7 +266,13 @@ class DataStore:
         return self._db(name) is not None
 
     def has_genome(self, build: str) -> bool:
-        return build in self._genomes or (self.data_dir / GENOME_DIR / f"{build}.fa").is_file()
+        if build in self._genomes:
+            return True
+        if CACHE_GENOME_CHECK and build in self._genome_checked:
+            return self._genome_checked[build]
+        # Every record asks, when lifting to the other build. On Windows each look at the disk costs 0.1 ms.
+        found = self._genome_checked[build] = (self.data_dir / GENOME_DIR / f"{build}.fa").is_file()
+        return found
 
     def genome(self, build: str) -> Genome:
         genome = self._genomes.get(build)
@@ -280,6 +304,10 @@ class DataStore:
         for reader in self._score_files.values():
             reader.close()
         self._score_files.clear()
+        self._bins.clear()
+        self._last_leaf, self._leaf_run = None, 0
+        self._gene_rows.clear()
+        self._transcript_cache.clear()
 
     # transcripts
     def _make_transcript(self, build: str, row: sqlite3.Row) -> Transcript:
@@ -325,22 +353,48 @@ class DataStore:
     ) -> list[Transcript]:
         """Transcripts near a span. RefSeq first; GENCODE only where RefSeq has nothing here."""
         db = self._transcripts_db(build)
-        low, high = max(start - flank, 0), end + flank
-        bins = bins_for_range(low, max(high, low + 1))
-        rows = []
-        for chunk_start in range(0, len(bins), 400):
-            chunk = bins[chunk_start : chunk_start + 400]
-            marks = ",".join("?" * len(chunk))
-            rows.extend(
-                db.execute(
-                    f"SELECT * FROM transcripts WHERE contig=? AND bin IN ({marks}) AND tx_low<? AND tx_high>?",
-                    [contig, *chunk, max(high, low + 1), low],
-                ).fetchall()
-            )
+        low = max(start - flank, 0)
+        high = max(end + flank, low + 1)
+        bins = bins_for_range(low, high)
+        rows = None
+        if CACHE_TRANSCRIPT_BINS and len(bins) <= _BINS_PER_QUERY:
+            # Whole bins are worth reading only where records are close together: a sparse list would read
+            # about 100 rows a record to use 8, and a few of its records share a 128 kb bin often enough,
+            # by chance or in one gene. So bins are kept only after a run of lookups in the same 128 kb bin.
+            leaf = (build, contig, low >> 17)
+            self._leaf_run = self._leaf_run + 1 if leaf == self._last_leaf else 0
+            self._last_leaf = leaf
+            if self._leaf_run >= _NEIGHBOURS_BEFORE_KEEPING or all((build, contig, number) in self._bins for number in bins):
+                # In the order the query below gives: by bin, then as stored.
+                rows = [row for number in sorted(bins) for tx_low, tx_high, row in self._bin(build, contig, number) if tx_low < high and tx_high > low]
+        if rows is None:
+            rows = []
+            for chunk_start in range(0, len(bins), 400):
+                chunk = bins[chunk_start : chunk_start + 400]
+                marks = ",".join("?" * len(chunk))
+                rows.extend(
+                    db.execute(
+                        f"SELECT * FROM transcripts WHERE contig=? AND bin IN ({marks}) AND tx_low<? AND tx_high>?",
+                        [contig, *chunk, high, low],
+                    ).fetchall()
+                )
         if source is not None:
             preferred = [row for row in rows if row["source"] == source]
             rows = preferred or rows
         return [self._make_transcript(build, row) for row in rows]
+
+    def _bin(self, build: str, contig: str, number: int) -> tuple:
+        """Every transcript in one location bin, as (tx_low, tx_high, row). VCF records near each other share bins."""
+        key = (build, contig, number)
+        found = self._bins.get(key)
+        if found is None:
+            if len(self._bins) >= _BINS_KEPT:
+                self._bins.clear()
+            rows = self._transcripts_db(build).execute(
+                "SELECT * FROM transcripts WHERE contig=? AND bin=? ORDER BY rowid", (contig, number)
+            ).fetchall()
+            found = self._bins[key] = tuple((row["tx_low"], row["tx_high"], row) for row in rows)
+        return found
 
     def transcript_versions(self, build: str, accession: str) -> list[Transcript]:
         """Every placed version of an accession. A versioned accession matches that version first."""
@@ -422,15 +476,31 @@ class DataStore:
             ).fetchall()
         return _symbol_map(symbols, aliases)
 
+    def _kept(self, key: tuple, read):
+        """A gene or protein answer, read once for the genes seen most recently. Lists are kept as tuples."""
+        if not CACHE_GENE_ROWS:
+            return read()
+        found = self._gene_rows.get(key, _ABSENT)
+        if found is _ABSENT:
+            if len(self._gene_rows) >= _GENE_ROWS_KEPT:
+                self._gene_rows.clear()
+            found = self._gene_rows[key] = read()
+        return found
+
     def gene_info(self, symbol: str) -> sqlite3.Row | None:
         db = self._db("genes")
-        return db.execute("SELECT * FROM genes WHERE symbol=?", (symbol,)).fetchone() if db else None
+        if db is None:
+            return None
+        return self._kept(("gene", symbol), lambda: db.execute("SELECT * FROM genes WHERE symbol=?", (symbol,)).fetchone())
 
     def gene_rows(self, table: str, symbol: str) -> list[sqlite3.Row]:
         if table not in ("clingen_validity", "clingen_dosage", "constraint_metrics", "gene_diseases"):
             raise ValueError(f"unknown gene table {table}")
         db = self._db("genes")
-        return db.execute(f"SELECT * FROM {table} WHERE symbol=?", (symbol,)).fetchall() if db else []
+        if db is None:
+            return []
+        # A new list each time, so a caller can change it without changing what is kept.
+        return list(self._kept((table, symbol), lambda: tuple(db.execute(f"SELECT * FROM {table} WHERE symbol=?", (symbol,)))))
 
     # ClinVar
     def clinvar_row(self, build: str, contig: str, pos: int, ref: str, alt: str) -> sqlite3.Row | None:
@@ -497,11 +567,15 @@ class DataStore:
         db = self._db("proteins")
         if db is None:
             return None
-        return db.execute("SELECT * FROM uniprot WHERE gene=? ORDER BY reviewed DESC LIMIT 1", (symbol,)).fetchone()
+        return self._kept(
+            ("uniprot", symbol), lambda: db.execute("SELECT * FROM uniprot WHERE gene=? ORDER BY reviewed DESC LIMIT 1", (symbol,)).fetchone()
+        )
 
     def uniprot_pfam(self, accession: str) -> list[sqlite3.Row]:
         db = self._db("proteins")
-        return db.execute("SELECT * FROM uniprot_pfam WHERE accession=?", (accession,)).fetchall() if db else []
+        if db is None:
+            return []
+        return list(self._kept(("pfam", accession), lambda: tuple(db.execute("SELECT * FROM uniprot_pfam WHERE accession=?", (accession,)))))
 
     def pfam_regions_at(self, accession: str, residue: int) -> list[sqlite3.Row]:
         db = self._db("proteins")

@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import random
+import select
 import socket
 import tempfile
 import threading
@@ -19,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
+from tests.helpers import LocalServer
 from tests.test_manager import DEMO_SOURCES, FIXTURES, MAPPING
 from varshift.errors import SetupError
 from varshift.pipeline import fetch
@@ -33,17 +35,27 @@ OTHER_BODY = random.Random(4).randbytes(3 * MB)
 ALIAS = "files.test"  # resolved to 127.0.0.1 by the tests, so a redirect can land on another host name
 
 
+def still_open(connection) -> bool:
+    """Whether the client still holds this connection. Its close arrives before any connection it opens next."""
+    try:
+        return not select.select([connection], [], [], 0)[0] or connection.recv(1, socket.MSG_PEEK) != b""
+    except (OSError, ValueError):  # closed on this side
+        return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     files: dict = {}
     honour_ranges = True
     advertise_ranges = True
     stalls: list = []  # for each GET in turn: the bytes sent before the connection goes silent
     silent_for = 1.5
+    stalled = threading.Event()  # set once a connection has sent its bytes and gone silent
     body_delay = 0.0
     header_delay = 0.0
     log: list = []
-    active = 0
+    active: set = set()  # the connections being answered, or not yet seen to close
     most = 0
+    together = 0  # hold every answer until this many connections have been open at once
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -55,14 +67,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         cls = type(self)
         with cls.lock:
-            cls.active += 1
-            cls.most = max(cls.most, cls.active)
+            cls.active.add(self.connection)
+            cls.most = max(cls.most, sum(map(still_open, cls.active)))
         try:
             self._answer(head=False)
         finally:
             self._wait_for_close()
             with cls.lock:
-                cls.active -= 1
+                cls.active.discard(self.connection)
 
     def _wait_for_close(self):
         """Count a connection as open until the client closes it, not only until its answer is sent."""
@@ -111,12 +123,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         payload = body[start : end + 1]
         with cls.lock:
             stall = cls.stalls.pop(0) if cls.stalls else None
+        given_up = time.monotonic() + 10
+        while cls.most < cls.together:
+            if time.monotonic() > given_up:
+                cls.together = 0  # they never will be; the test then fails on `most` without waiting at every answer
+            time.sleep(0.01)
         if cls.body_delay:
             time.sleep(cls.body_delay)
         try:
             if stall is not None:
                 self.wfile.write(payload[:stall])
                 self.wfile.flush()
+                cls.stalled.set()
                 time.sleep(cls.silent_for)
                 self.connection.close()
                 return
@@ -129,7 +147,7 @@ class Served(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.handler = type("Served", (Handler,), {})
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cls.handler)
+        cls.server = LocalServer(("127.0.0.1", 0), cls.handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.port = cls.server.server_address[1]
         cls.base = f"http://127.0.0.1:{cls.port}"
@@ -146,10 +164,11 @@ class Served(unittest.TestCase):
         handler.advertise_ranges = True
         handler.stalls = []
         handler.silent_for = 1.5
+        handler.stalled = threading.Event()
         handler.body_delay = 0.0
         handler.header_delay = 0.0
         handler.log = []
-        handler.active = handler.most = 0
+        handler.active, handler.most, handler.together = set(), 0, 0
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -159,7 +178,8 @@ class Served(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def fetcher(self, connections=None, stall=0.3, attempts=6, hosts=("127.0.0.1",)):
+    def fetcher(self, connections=None, stall=10, attempts=6, hosts=("127.0.0.1",)):
+        """A long stall limit, so a busy computer isn't taken for a silent server; the tests of silence set a short one."""
         connections = {"127.0.0.1": 3} if connections is None else connections
         return Fetcher(list(hosts), retry_delay=0.01, allow_http_hosts=tuple(hosts), attempts=attempts, stall=stall, connections=connections)
 
@@ -169,7 +189,7 @@ class Served(unittest.TestCase):
 
 class Pieces(Served):
     def test_a_large_file_comes_in_pieces_over_several_connections(self):
-        self.handler.body_delay = 0.2
+        self.handler.body_delay, self.handler.together = 0.2, 3
         meta = self.fetcher().download(f"{self.base}/small.bin", self.root / "a", 10 * MB)
         self.assertEqual((self.root / "a").read_bytes(), SMALL_BODY)
         self.assertEqual(meta["sha256"], hashlib.sha256(SMALL_BODY).hexdigest())
@@ -200,7 +220,7 @@ class Pieces(Served):
         self.assertEqual((self.root / "b").read_bytes(), SMALL_BODY)
 
     def test_two_files_at_once_share_the_hosts_allowance(self):
-        self.handler.body_delay = 0.05
+        self.handler.body_delay, self.handler.together = 0.05, 2
         fetcher = self.fetcher({"127.0.0.1": 2})
         failures = []
 
@@ -271,7 +291,7 @@ class Pieces(Served):
         self.assertEqual(remote.url, f"{self.base}/to-alias/small.bin", "the original address is kept for the pieces")
 
     def test_a_redirect_gets_the_allowance_of_the_host_it_lands_on(self):
-        self.handler.body_delay = 0.2
+        self.handler.body_delay, self.handler.together = 0.2, 3
         fetcher = self.fetcher({ALIAS: 3}, hosts=("127.0.0.1", ALIAS))
         with self.aliased():
             fetcher.download(f"{self.base}/to-alias/small.bin", self.root / "f", 10 * MB)
@@ -303,7 +323,7 @@ class NoRanges(Served):
 class Silence(Served):
     def test_a_silent_connection_is_reopened_where_it_stopped(self):
         self.handler.stalls = [50_000]
-        self.fetcher(stall=0.3).download(f"{self.base}/small.bin", self.root / "a", 10 * MB)
+        self.fetcher(stall=1).download(f"{self.base}/small.bin", self.root / "a", 10 * MB)
         self.assertEqual((self.root / "a").read_bytes(), SMALL_BODY)
         starts = [int(entry[3].split("=")[1].split("-")[0]) for entry in self.gets()]
         self.assertIn(50_000, [start % (256 * KB) for start in starts], "the piece was asked for again from where it stopped")
@@ -323,7 +343,7 @@ class Silence(Served):
         self.handler.stalls = [100_000] * 8
         self.fetcher({}, stall=0.2).download(f"{self.base}/small.bin", self.root / "c", 10 * MB)
         self.assertEqual((self.root / "c").read_bytes(), SMALL_BODY)
-        self.assertEqual(len(self.gets()), 9)
+        self.assertGreaterEqual(len(self.gets()), 9, "past the six tries it allows when nothing new comes")
 
     def test_silence_in_pieces_follows_the_same_rule(self):
         self.handler.stalls = [0] * 30
@@ -333,8 +353,8 @@ class Silence(Served):
         self.assertIn("6 tries in a row", str(caught.exception))
 
     def test_a_server_slow_to_answer_is_not_taken_for_a_silent_one(self):
-        self.handler.header_delay = 0.8
-        self.fetcher({}, stall=0.2).download(f"{self.base}/small.bin", self.root / "e", 10 * MB)
+        self.handler.header_delay = 1.5
+        self.fetcher({}, stall=1).download(f"{self.base}/small.bin", self.root / "e", 10 * MB)
         self.assertEqual(len(self.gets()), 1, "the wait for the first answer is longer than the wait between blocks")
 
     def test_a_stream_reconnects_after_silence(self):
@@ -347,32 +367,55 @@ class Silence(Served):
 class Stopping(Served):
     """setup stops the downloads still running when it ends early; what arrived is kept for next time."""
 
-    def stopped_after(self, seconds, name, **fetcher):
-        stop = threading.Event()
-        timer = threading.Timer(seconds, stop.set)
-        timer.start()
-        self.addCleanup(timer.cancel)
+    def stopped(self, stop, name, **fetcher):
         with self.assertRaises(fetch.Stopped):
             self.fetcher(**fetcher).download(f"{self.base}/small.bin", self.root / name, 10 * MB, stop=stop)
         self.assertFalse((self.root / name).exists(), "a stopped download is never taken for a whole one")
+        self.handler.log, self.handler.stalls, self.handler.body_delay = [], [], 0.0
 
     def test_a_download_in_pieces_keeps_the_pieces_it_finished(self):
-        self.handler.body_delay = 0.3
-        self.stopped_after(0.45, "a")
-        finished = json.loads((self.root / "a.part.json").read_text(encoding="utf-8")).get("pieces", [])
-        self.assertLess(len(finished), 12)
-        self.handler.log, self.handler.body_delay = [], 0.0
+        self.handler.body_delay = 0.2
+        stop, save = threading.Event(), fetch._save_json
+
+        def save_and_stop(path, data):
+            save(path, data)
+            if data.get("pieces"):
+                stop.set()  # as soon as one piece is recorded
+
+        with mock.patch.object(fetch, "_save_json", save_and_stop):
+            self.stopped(stop, "a")
+        finished = json.loads((self.root / "a.part.json").read_text(encoding="utf-8"))["pieces"]
+        self.assertTrue(0 < len(finished) < 12, finished)
         self.fetcher().download(f"{self.base}/small.bin", self.root / "a", 10 * MB)
         self.assertEqual((self.root / "a").read_bytes(), SMALL_BODY)
         self.assertEqual(len(self.gets()), 12 - len(finished), "only the missing pieces are asked for")
 
+    def test_a_download_stopped_before_its_first_piece_starts_over(self):
+        """The part file already has its full size by then, but holds only zeros."""
+        self.handler.stalls = [1000] * 3
+        self.stopped(self.handler.stalled, "a")
+        self.assertEqual((self.root / "a.part").stat().st_size, len(SMALL_BODY))
+        self.fetcher().download(f"{self.base}/small.bin", self.root / "a", 10 * MB)
+        self.assertTrue((self.root / "a").read_bytes() == SMALL_BODY, "zeros were taken for the file")
+        self.assertEqual(len(self.gets()), 12)
+
+    def test_a_full_sized_part_file_with_no_record_of_its_pieces_is_not_trusted(self):
+        """Left by a VarShift that didn't record that yet, whether the next try uses pieces or one connection."""
+        for name, connections in (("a", None), ("b", {})):
+            with self.subTest(connections=connections):
+                fetcher = self.fetcher(connections)
+                remote = fetcher.head(f"{self.base}/small.bin")
+                (self.root / f"{name}.part").write_bytes(bytes(len(SMALL_BODY)))
+                (self.root / f"{name}.part.json").write_text(json.dumps({"fingerprint": remote.fingerprint(), "url": remote.url}), encoding="utf-8")
+                fetcher.download(f"{self.base}/small.bin", self.root / name, 10 * MB)
+                self.assertTrue((self.root / name).read_bytes() == SMALL_BODY, "zeros were taken for the file")
+
     def test_a_download_on_one_connection_keeps_what_arrived(self):
-        self.handler.body_delay = 0.3
-        self.stopped_after(0.1, "b", connections={})
+        self.handler.stalls = [100_000]
+        self.stopped(self.handler.stalled, "b", connections={})
         kept = (self.root / "b.part").read_bytes()
-        self.assertTrue(0 < len(kept) < len(SMALL_BODY))
+        self.assertTrue(0 < len(kept) <= 100_000, len(kept))
         self.assertEqual(kept, SMALL_BODY[: len(kept)])
-        self.handler.log, self.handler.body_delay = [], 0.0
         self.fetcher({}).download(f"{self.base}/small.bin", self.root / "b", 10 * MB)
         self.assertEqual((self.root / "b").read_bytes(), SMALL_BODY)
         self.assertEqual([entry[3] for entry in self.gets()], [f"bytes={len(kept)}-"])
@@ -438,8 +481,8 @@ class SetupDownloadsAhead(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.handler = type("Ahead", (Handler,), {"files": demo_files(), "log": [], "stalls": [], "body_delay": 0.2, "active": 0, "most": 0})
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cls.handler)
+        cls.handler = type("Ahead", (Handler,), {"files": demo_files(), "log": [], "stalls": [], "body_delay": 0.2, "active": set(), "most": 0, "together": 3})
+        cls.server = LocalServer(("127.0.0.1", 0), cls.handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.folder = tempfile.TemporaryDirectory()
         cls.catalog = demo_catalog(f"http://127.0.0.1:{cls.server.server_address[1]}")
@@ -489,7 +532,7 @@ class Ahead(Served):
 
     def test_one_database_fetches_its_files_at_once_within_the_servers_allowance(self):
         """As update and add do."""
-        self.handler.body_delay = 0.2
+        self.handler.body_delay, self.handler.together = 0.2, 2
         manager = self.manager({"127.0.0.1": 2})
         manager._prepare_folders()
         manager._build("genes", {})

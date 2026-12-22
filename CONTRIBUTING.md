@@ -30,6 +30,14 @@ varshift validate sample=20000 report=validation.md
 
 Say in the pull request how the rates moved, and why any group got worse.
 
+If you added or changed a web link, check that it opens. This needs a connection, and takes about a minute:
+
+```bash
+python3 tools/check_links.py
+```
+
+A `REFUSED` link is on a site that turns programs away: open it in a browser instead. GitHub runs the same check every Wednesday.
+
 ## Rules that keep this project trustworthy
 
 1. **No new runtime dependencies.** Standard library only. This is a security and install decision, and `tests/test_security.py` enforces it.

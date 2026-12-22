@@ -9,6 +9,7 @@ so a correct engine must give identical c. and p. names for both.
 
 from __future__ import annotations
 
+import http.server
 import io
 import struct
 import tempfile
@@ -155,3 +156,10 @@ class RecordingProgress(Progress):
         step = super().step(*args, **kwargs)
         self.made.append(step)
         return step
+
+
+class LocalServer(http.server.ThreadingHTTPServer):
+    """A web server on this computer. Python's own queues five waiting connections; setup asks for more
+    than that at once, and Windows refuses the rest."""
+
+    request_queue_size = 128

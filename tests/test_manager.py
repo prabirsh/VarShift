@@ -15,7 +15,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import RecordingProgress, tiny_bigwig
+from tests.helpers import LocalServer, RecordingProgress, tiny_bigwig
 from varshift.annotate import Annotator
 from varshift.errors import DataError, SetupError
 from varshift.pipeline import manager as manager_module
@@ -127,7 +127,7 @@ class WithServer(unittest.TestCase):
         (cls.www / "phylop.bw").write_bytes(tiny_bigwig())
         handler = type("Handler", (Server,), {"root": cls.www, "get_requests": []})
         cls.handler = handler
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        cls.server = LocalServer(("127.0.0.1", 0), handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
 

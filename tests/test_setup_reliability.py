@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from tests.helpers import LocalServer
 from tests.test_manager import DEMO_SOURCES, FIXTURES, MAPPING
 from varshift.pipeline.fetch import Fetcher
 from varshift.pipeline.manager import DataManager, SetupIncomplete, load_catalog
@@ -77,7 +78,7 @@ class Served(unittest.TestCase):
             shutil.copy(DEMO_SOURCES / name, cls.www / name)
         shutil.copy(FIXTURES / "gencode.sample.gff3", cls.www / "gencode.gff3")
         cls.handler = type("Handler", (Handler,), {"root": cls.www, "requests": []})
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cls.handler)
+        cls.server = LocalServer(("127.0.0.1", 0), cls.handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
         cls.down = f"http://127.0.0.1:{closed_port()}"

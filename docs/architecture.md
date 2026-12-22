@@ -99,12 +99,17 @@ One file per source and build means a weekly update replaces only what changed. 
 
 **Why Ensembl chain files?** UCSC's are licensed for non-commercial use by independent researchers and nonprofits only. Ensembl's gave 100% agreement with ClinVar's hg38 positions on the test set.
 
+**Why make large VCFs faster where they were made faster?** Profiling a whole hg19 setup showed that the first ideas, skipping positions far from any transcript and asking ClinVar once per batch, would each have saved 3% or less, so they weren't built. The time went on translating reference proteins, looking up the same transcripts again for neighbouring records, reading the same gene rows again, checking for a genome file on every record, and making each report cell safe for spreadsheets. Those were made quicker instead, and `tests/test_speed.py` checks byte for byte that the answers are the same as before.
+
 ## Memory
 
 - VCFs and source files are read a line at a time.
 - Reference bases come through a memory map, so only the pages read are loaded.
 - The SQLite page cache is capped at 16 MB per database when reading.
 - The sequence cache holds 128 transcripts.
+- Up to 4,096 transcript models are kept, and the rows of up to 4,096 genes.
+- Where records come close together, several in a row within 128 kb, the transcripts of up to 256 bins of the genome are kept, so a neighbour doesn't look them up again. A VCF with records far apart reads no whole bins.
+- Each of these is emptied when it fills up and when the data is closed. None can go stale, since the data files are only read while annotating.
 
 ## Limits by design
 

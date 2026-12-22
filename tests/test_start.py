@@ -87,23 +87,15 @@ class NoPromptThroughAPipe(WithData):
         self.addCleanup(folder.cleanup)
         environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONDONTWRITEBYTECODE="1", XDG_CONFIG_HOME=folder.name)
         environment.pop("VARSHIFT_DATA", None)
-        process = subprocess.Popen(
-            [sys.executable, "-m", "varshift", *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=folder.name,
-            env=environment,
-        )
-        process.stdin.close()
         try:
-            out, err = process.communicate(timeout=60)
+            # input=b"" gives it a pipe that is closed at once. Closing stdin by hand before communicate()
+            # raises "flush of closed file" on Linux with Python 3.12 or older.
+            done = subprocess.run([sys.executable, "-m", "varshift", *args], input=b"", capture_output=True, cwd=folder.name, env=environment, timeout=60)
         except subprocess.TimeoutExpired:
-            process.kill()
             self.fail(f"varshift {' '.join(args)} waited for input through a pipe")
-        out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        out, err = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
         self.assertNotIn("Choose 1 to", out + err)
-        return process.returncode, out, err
+        return done.returncode, out, err
 
     def test_varshift_alone(self):
         code, out, _ = self._run()

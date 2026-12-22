@@ -128,7 +128,7 @@ class OnACopy(test_manager.WithServer):
     """Updates from the local test server, each test on its own copy of the installed data."""
 
     def setUp(self):
-        self.copy = Path(self.folder.name) / f"copy-{self._testMethodName}"
+        self.copy = Path(self.folder.name).resolve() / f"copy-{self._testMethodName}"  # Windows may give a short name, RUNNER~1
         shutil.copytree(self.data, self.copy)
         fetcher = Fetcher(["127.0.0.1"], retry_delay=0.01, allow_http_hosts=("127.0.0.1",))
         self.manager = DataManager(self.copy, json.loads(json.dumps(self.catalog)), fetcher)

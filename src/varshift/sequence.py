@@ -22,19 +22,43 @@ CODON_TABLE = {
 }
 
 
+class _ByLetters(dict):
+    """The genetic code keyed by a codon's three letters. Anything else, such as a codon with N, reads as X."""
+
+    def __missing__(self, letters):
+        return "X"
+
+
+_BY_LETTERS = _ByLetters({tuple(codon): aa for codon, aa in CODON_TABLE.items()})
+_FIRST_BLOCK = 64 * 3  # bases; each block after it is twice as long
+
+
 def reverse_complement(seq: str) -> str:
     return seq.translate(_COMPLEMENT)[::-1]
 
 
+def _translate_all(cds: str) -> str:
+    # zip takes three letters at a time and drops a last codon that isn't whole; the loop runs in C.
+    letters = iter(cds)
+    return "".join(map(_BY_LETTERS.__getitem__, zip(letters, letters, letters)))
+
+
 def translate(cds: str, to_stop: bool = True) -> str:
     """Translate from the first base. With to_stop, the result ends at and includes the first *."""
-    protein = []
-    for i in range(0, len(cds) - 2, 3):
-        aa = CODON_TABLE.get(cds[i : i + 3], "X")
-        protein.append(aa)
-        if to_stop and aa == "*":
+    if not to_stop:
+        return _translate_all(cds)
+    # In growing blocks, so a frameshift that stops early doesn't translate the rest of the transcript.
+    parts, start, size = [], 0, _FIRST_BLOCK
+    while start < len(cds) - 2:
+        part = _translate_all(cds[start : start + size])
+        stop = part.find("*")
+        if stop >= 0:
+            parts.append(part[: stop + 1])
             break
-    return "".join(protein)
+        parts.append(part)
+        start += size
+        size *= 2
+    return "".join(parts)
 
 
 def aa_three(protein: str) -> str:

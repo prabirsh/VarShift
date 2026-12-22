@@ -2,6 +2,8 @@
 
 import re
 import shlex
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,9 @@ SRC = ROOT / "src" / "varshift"
 DOCS = sorted(list(ROOT.glob("*.md")) + list((ROOT / "docs").glob("*.md")) + list((ROOT / "demo").glob("*.md")))
 _LINK_RE = re.compile(r"\]\(([^)#\s]+)(#[^)\s]*)?\)")
 _HEADING_RE = re.compile(r"^#{1,6} (.+)$", re.MULTILINE)
+_HTML_LINK_RE = re.compile(r'(?:href|src)="([^"]+)"')
+# VarShift's own pages on the web: docs/ as GitHub Pages serves it, and files shown on GitHub.
+_OWN_PAGE_RE = re.compile(r"""https://(?:(prabirsh\.github\.io/VarShift)|github\.com/prabirsh/VarShift/blob/main)(/[^\s)"'<>#?`]*)?""")
 
 
 def anchors_of(path: Path) -> set[str]:
@@ -18,6 +23,45 @@ def anchors_of(path: Path) -> set[str]:
         slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
         found.add(slug)
     return found
+
+
+def broken_html_links(root: Path) -> list[str]:
+    """Links in the web pages under docs/ that lead to no file, or to no place in the page."""
+    broken = []
+    for page in sorted((root / "docs").glob("*.html")):
+        text = page.read_text(encoding="utf-8")
+        for link in _HTML_LINK_RE.findall(text):
+            if link.startswith(("http://", "https://", "mailto:", "data:")):
+                continue
+            target, _, anchor = link.partition("#")
+            path = (page.parent / target).resolve() if target else page
+            if not path.exists():
+                broken.append(f"{page.name} links to a missing file: {link}")
+            elif anchor and path.suffix == ".html" and f'id="{anchor}"' not in path.read_text(encoding="utf-8"):
+                broken.append(f"{page.name} links to a missing place: {link}")
+            elif anchor and path.suffix == ".md" and anchor not in anchors_of(path):
+                broken.append(f"{page.name} links to a missing heading: {link}")
+    return broken
+
+
+def missing_own_pages(root: Path) -> list[str]:
+    """Addresses of VarShift's own web pages, in the README and docs, with no file behind them.
+
+    The names are compared letter for letter, since a web server minds capitals and Windows doesn't.
+    """
+    files = {path.relative_to(root).as_posix() for path in root.glob("*") if path.is_file()}
+    files |= {path.relative_to(root).as_posix() for folder in ("docs", "demo") for path in (root / folder).rglob("*") if path.is_file()}
+    missing = []
+    for page in sorted([*root.glob("*.md"), *(root / "docs").glob("*.md"), *(root / "docs").glob("*.html"), *(root / "demo").glob("*.md")]):
+        for match in _OWN_PAGE_RE.finditer(page.read_text(encoding="utf-8")):
+            name = (match.group(2) or "/").rstrip(".,;:").lstrip("/")
+            if match.group(1):
+                name = "docs/" + name
+                if name.endswith("/"):
+                    name += "index.html"
+            if name not in files:
+                missing.append(f"{page.name}: no {name} for {match.group(0)}")
+    return missing
 
 
 class Flags(unittest.TestCase):
@@ -50,6 +94,35 @@ class Links(unittest.TestCase):
             text = doc.read_text(encoding="utf-8")
             for anchor in re.findall(r"\]\(#([^)\s]+)\)", text):
                 self.assertIn(anchor, anchors_of(doc), f"{doc.name} links to a missing heading: #{anchor}")
+
+    def test_links_in_the_web_page_point_at_real_files(self):
+        self.assertEqual(broken_html_links(ROOT), [])
+
+    def test_every_address_of_our_own_web_pages_has_a_file_behind_it(self):
+        self.assertEqual(missing_own_pages(ROOT), [])
+        self.assertIn("https://prabirsh.github.io/VarShift/sample/report.html", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_a_wrong_link_in_the_web_page_or_to_our_own_pages_is_caught(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shutil.copytree(ROOT / "docs", root / "docs")
+            (root / "demo").mkdir()
+            shutil.copy(ROOT / "LICENSE", root)
+            pages = "https://prabirsh.github.io/VarShift"
+            (root / "README.md").write_text(
+                f"[home]({pages}) [home]({pages}/) [a]({pages}/sample/report.html). [b]({pages}/sample/old.html) [c]({pages}/sample/Report.html) [d]({pages}/sample/)",
+                encoding="utf-8",
+            )
+            self.assertEqual(broken_html_links(root), [])
+            self.assertEqual(missing_own_pages(root), [
+                f"README.md: no docs/sample/old.html for {pages}/sample/old.html",
+                f"README.md: no docs/sample/Report.html for {pages}/sample/Report.html",
+                f"README.md: no docs/sample/index.html for {pages}/sample/",
+            ])
+            index = root / "docs" / "index.html"
+            text = index.read_text(encoding="utf-8")
+            index.write_text(text.replace('href="sample/report.html"', 'href="sample/gone.html"') + '<a href="#nowhere">x</a>', encoding="utf-8")
+            self.assertEqual(broken_html_links(root), ["index.html links to a missing file: sample/gone.html", "index.html links to a missing place: #nowhere"])
 
 
 class Commands(unittest.TestCase):

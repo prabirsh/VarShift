@@ -11,6 +11,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 
+from tests.helpers import LocalServer
 from tests.test_fetch import Handler
 from tests.test_integration import WithData, isolate_settings
 from tests.test_robustness import HEADER, run_cli
@@ -321,7 +322,7 @@ class PermanentHttpErrors(unittest.TestCase):
         import http.server
         import threading
 
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server = LocalServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
 

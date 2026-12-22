@@ -199,7 +199,10 @@ def _guard_cell(value) -> str:
     """Stop a spreadsheet opening a TSV from running text as a formula, and keep rows intact."""
     if value is None:
         return ""
-    text = clean_text(str(value)).replace("\t", " ").replace("\n", " ")
+    text = str(value)
+    # Nearly every cell is printable ASCII, which cleaning would leave as it is; checking that is much quicker.
+    if not (text.isascii() and text.isprintable()):
+        text = clean_text(text).replace("\t", " ").replace("\n", " ")
     # A spreadsheet reads -1+1 as a formula too, and a formula can start a program; only a plain number may start with -.
     if text.startswith(_FORMULA_START) or (text.startswith("-") and text != "-" and not _PLAIN_NUMBER.fullmatch(text)):
         return "'" + text

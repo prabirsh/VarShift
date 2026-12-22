@@ -12,7 +12,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import RecordingProgress
+from tests.helpers import LocalServer, RecordingProgress
 from varshift import progress
 from varshift.errors import SetupError
 from varshift.pipeline import fetch
@@ -83,7 +83,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Downloads(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server = LocalServer(("127.0.0.1", 0), Handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
