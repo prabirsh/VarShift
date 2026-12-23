@@ -276,9 +276,12 @@ class Fetcher:
             raise SetupError(f"no file matching {pattern} at {list_url}; the source layout may have changed")
         return urljoin(list_url, names[-1])
 
-    def download(self, url: str, dest: Path, max_bytes: int, expected_md5: str | None = None, stop: threading.Event | None = None) -> dict:
+    def download(
+        self, url: str, dest: Path, max_bytes: int, expected_md5: str | None = None, stop: threading.Event | None = None, expected_sha256: str | None = None
+    ) -> dict:
         """Fetch url to dest, resuming a partial file. Returns what was fetched and its checksums.
 
+        A file that doesn't have the checksum expected of it is removed.
         Setting `stop` ends the download within a moment, raising Stopped. A read already waiting on
         a silent server ends when the stall limit runs out.
         """
@@ -321,8 +324,12 @@ class Fetcher:
             partial.unlink()
             meta_path.unlink(missing_ok=True)
             raise SetupError(f"{url} failed its MD5 check (expected {expected_md5}, got {md5}); the file was removed")
-        # A matching MD5 already proves the file is whole, and unpacking a genome just to check it takes minutes.
-        if _is_gzip(partial) and not expected_md5:
+        if expected_sha256 and sha256 != expected_sha256:
+            partial.unlink()
+            meta_path.unlink(missing_ok=True)
+            raise SetupError(f"{url} failed its SHA-256 check (expected {expected_sha256}, got {sha256}); the file was removed")
+        # A matching checksum already proves the file is whole, and unpacking a genome just to check it takes minutes.
+        if _is_gzip(partial) and not (expected_md5 or expected_sha256):
             _test_gzip(partial)
         os.replace(partial, dest)
         meta_path.unlink(missing_ok=True)
@@ -753,10 +760,13 @@ def _version_key(name: str) -> list:
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
 
 
-def check_free_space(folder: Path, needed: int, what: str = "the next file") -> None:
-    """Refuse to start when the folder lacks room for `needed` bytes and a margin."""
+def check_free_space(folder: Path, needed: int, what: str = "the next file", margin: int | None = None) -> None:
+    """Refuse to start when the folder lacks room for `needed` bytes and a margin.
+
+    The margin is half as much again, unless it is given because `needed` is everything there will be.
+    """
     free = shutil.disk_usage(folder).free
-    margin = max(needed // 2, 16 * 1024**2)
+    margin = max(needed // 2, 16 * 1024**2) if margin is None else margin
     if free < needed + margin:
         raise NoSpace(f"not enough disk space in {folder}: {progress.size_text(free)} free, about {progress.size_text(needed + margin)} needed for {what}")
 

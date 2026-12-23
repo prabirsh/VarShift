@@ -32,6 +32,7 @@
     "ftp.ncbi.nih.gov": 2,
     "ftp.ebi.ac.uk": 2
   },
+  "_redistribute_comment": "Whether a database built from a source may go in VarShift's own ready-built pack. tools/build_pack.py leaves out any database with a source that doesn't say true.",
   "sources": {
     "hg19_fasta": {
       "name": "hg19 reference (UCSC)",
@@ -44,7 +45,8 @@
         }
       ],
       "max_mb": 1200,
-      "license": "UCSC states genome data is free for public and commercial use"
+      "license": "UCSC states genome data is free for public and commercial use",
+      "redistribute": true
     },
     "hg38_fasta": {
       "name": "hg38 reference (UCSC)",
@@ -57,102 +59,119 @@
         }
       ],
       "max_mb": 1200,
-      "license": "UCSC states genome data is free for public and commercial use"
+      "license": "UCSC states genome data is free for public and commercial use",
+      "redistribute": true
     },
     "chain_hg19_hg38": {
       "name": "GRCh37 to GRCh38 chain (Ensembl)",
       "url": "https://ftp.ensembl.org/pub/assembly_mapping/homo_sapiens/GRCh37_to_GRCh38.chain.gz",
       "max_mb": 20,
-      "license": "Ensembl data; confirm terms for your use at ensembl.org"
+      "license": "Ensembl places no restrictions on use of its data; third parties may hold rights in some of it",
+      "redistribute": true
     },
     "chain_hg38_hg19": {
       "name": "GRCh38 to GRCh37 chain (Ensembl)",
       "url": "https://ftp.ensembl.org/pub/assembly_mapping/homo_sapiens/GRCh38_to_GRCh37.chain.gz",
       "max_mb": 20,
-      "license": "Ensembl data; confirm terms for your use at ensembl.org"
+      "license": "Ensembl places no restrictions on use of its data; third parties may hold rights in some of it",
+      "redistribute": true
     },
     "refseq_hg19": {
       "name": "RefSeq GRCh37 annotation (NCBI)",
       "url": "https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh37_latest/refseq_identifiers/GRCh37_latest_genomic.gff.gz",
       "max_mb": 200,
-      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear"
+      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear",
+      "redistribute": true
     },
     "refseq_hg38": {
       "name": "RefSeq GRCh38 annotation (NCBI)",
       "url": "https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh38_latest/refseq_identifiers/GRCh38_latest_genomic.gff.gz",
       "max_mb": 400,
-      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear"
+      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear",
+      "redistribute": true
     },
     "gencode_hg19": {
       "name": "GENCODE v19 annotation",
       "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/gencode.v19.annotation.gff3.gz",
       "max_mb": 200,
-      "license": "GENCODE describes its data as open access"
+      "license": "GENCODE describes its data as open access",
+      "redistribute": true
     },
     "gencode_hg38": {
       "name": "GENCODE latest basic annotation",
       "list_url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/latest_release/",
       "pattern": "gencode\\.v\\d+\\.basic\\.annotation\\.gff3\\.gz",
       "max_mb": 300,
-      "license": "GENCODE describes its data as open access"
+      "license": "GENCODE describes its data as open access",
+      "redistribute": true
     },
     "mane": {
       "name": "MANE summary (NCBI and EMBL-EBI)",
       "list_url": "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/current/",
       "pattern": "MANE\\.GRCh38\\.v[0-9.]+\\.summary\\.txt\\.gz",
       "max_mb": 50,
-      "license": "NCBI places no restrictions on reuse"
+      "license": "NCBI places no restrictions on reuse",
+      "redistribute": true
     },
     "clinvar_hg19": {
       "name": "ClinVar GRCh37 VCF",
       "url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh37/clinvar.vcf.gz",
       "md5_url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh37/clinvar.vcf.gz.md5",
       "max_mb": 800,
-      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear"
+      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear",
+      "redistribute": true
     },
     "clinvar_hg38": {
       "name": "ClinVar GRCh38 VCF",
       "url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz",
       "md5_url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz.md5",
       "max_mb": 800,
-      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear"
+      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear",
+      "redistribute": true
     },
     "clinvar_summary": {
       "name": "ClinVar variant_summary",
       "url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz",
       "md5_url": "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/tab_delimited/variant_summary.txt.gz.md5",
       "max_mb": 2000,
-      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear"
+      "license": "NCBI places no restrictions on reuse; submitters may hold rights it cannot clear",
+      "redistribute": true
     },
     "hgnc": {
       "name": "HGNC complete set",
       "url": "https://storage.googleapis.com/public-download-files/hgnc/tsv/tsv/hgnc_complete_set.txt",
       "max_mb": 100,
-      "license": "CC0 per HGNC"
+      "license": "CC0 per HGNC",
+      "redistribute": true
     },
     "clingen_validity": {
       "name": "ClinGen gene-disease validity",
       "url": "https://search.clinicalgenome.org/kb/gene-validity/download",
       "max_mb": 50,
-      "license": "CC0 per ClinGen"
+      "license": "CC0 per ClinGen",
+      "redistribute": true
     },
     "clingen_dosage": {
       "name": "ClinGen dosage sensitivity",
       "url": "https://ftp.clinicalgenome.org/ClinGen_gene_curation_list_GRCh38.tsv",
       "max_mb": 20,
-      "license": "CC0 per ClinGen"
+      "license": "CC0 per ClinGen",
+      "redistribute": true
     },
     "gnomad_constraint": {
       "name": "gnomAD v2.1.1 gene constraint",
       "url": "https://storage.googleapis.com/gcp-public-data--gnomad/release/2.1.1/constraint/gnomad.v2.1.1.lof_metrics.by_gene.txt.bgz",
       "max_mb": 50,
-      "license": "gnomAD public release; confirm terms for your use at gnomad.broadinstitute.org"
+      "license": "gnomAD public release; confirm terms for your use at gnomad.broadinstitute.org",
+      "redistribute": false,
+      "redistribute_note": "To confirm before the gene tables go in the ready-built pack. On 23 December 2026 gnomad.broadinstitute.org/policies put the primary exome and genome data under CC0 and said all data there is released openly, but didn't name the constraint tables."
     },
     "hpo_diseases": {
       "name": "HPO genes to disease",
       "url": "https://github.com/obophenotype/human-phenotype-ontology/releases/latest/download/genes_to_disease.txt",
       "max_mb": 50,
-      "license": "HPO allows use with citation of the HPO Consortium; see hpo.jax.org"
+      "license": "HPO allows use with citation of the HPO Consortium; see hpo.jax.org",
+      "redistribute": true
     },
     "uniprot": {
       "name": "UniProt human reference proteome",
@@ -163,25 +182,29 @@
         }
       ],
       "max_mb": 500,
-      "license": "CC BY 4.0"
+      "license": "CC BY 4.0",
+      "redistribute": true
     },
     "pfam_regions": {
       "name": "Pfam 37.0 human regions",
       "url": "https://ftp.ebi.ac.uk/pub/databases/Pfam/releases/Pfam37.0/proteomes/9606.tsv.gz",
       "max_mb": 20,
-      "license": "CC0 per InterPro"
+      "license": "CC0 per InterPro",
+      "redistribute": true
     },
     "civic_variants": {
       "name": "CIViC variant summaries",
       "url": "https://civicdb.org/downloads/nightly/nightly-VariantSummaries.tsv",
       "max_mb": 50,
-      "license": "CC0 per CIViC"
+      "license": "CC0 per CIViC",
+      "redistribute": true
     },
     "civic_evidence": {
       "name": "CIViC clinical evidence",
       "url": "https://civicdb.org/downloads/nightly/nightly-ClinicalEvidenceSummaries.tsv",
       "max_mb": 100,
-      "license": "CC0 per CIViC"
+      "license": "CC0 per CIViC",
+      "redistribute": true
     },
     "dbsnp_hg19": {
       "name": "dbSNP build 157, GRCh37",

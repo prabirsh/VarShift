@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -21,12 +22,14 @@ MANIFEST = "manifest.json"
 DB_DIR = "db"
 GENOME_DIR = "genome"
 SCORE_DIR = "scores"
+DOWNLOAD_DIR = "downloads"
 SCHEMA_VERSION = 1
 
 # Answers kept in memory for the life of a DataStore. A store's view of the data is fixed when it opens:
 # the manifest is read once, files open read-only and immutable, and a database found missing stays
 # missing. So none of these can go stale. Each can be turned off, and tests/test_speed.py checks that
-# the answers are the same either way.
+# the answers are the same either way. The one exception is a quick-start genome, which gives way to the
+# whole one when that arrives: whole_genome_arrived forgets what it must.
 CACHE_TRANSCRIPT_BINS = True  # the transcripts in each location bin, shared by neighbouring records
 CACHE_GENE_ROWS = True  # gene and protein rows, shared by records in the same gene
 CACHE_GENOME_CHECK = True  # whether a build's genome is installed, asked for every record
@@ -35,6 +38,9 @@ _BINS_PER_QUERY = 16  # a longer span reads its bins in one query and keeps none
 _NEIGHBOURS_BEFORE_KEEPING = 4  # lookups in a row in one 128 kb bin before its whole bins are read
 _GENE_ROWS_KEPT = 4096
 _ABSENT = object()
+# With a quick-start genome open, a position outside it is a reason to look whether the whole one has
+# arrived, but not more often than this many seconds: a VCF can hold a million such positions.
+LOOK_AGAIN = 2.0
 
 
 _FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -94,7 +100,7 @@ def _manifest_problem(manifest) -> str | None:
             return f"history of {name} holds something that isn't an entry"
         if not all(isinstance(record, dict) for record in (entry.get("files") or {}).values()):
             return f"the file list of {name} holds something that isn't a file record"
-    for key in ("prepared", "rolled_back"):
+    for key in ("prepared", "rolled_back", "pack_pending"):
         table = manifest.get(key, {})
         if not isinstance(table, dict) or not all(isinstance(value, dict) for value in table.values()):
             return f"{key} isn't a table of entries"
@@ -238,6 +244,7 @@ class DataStore:
         self._leaf_run = 0
         self._gene_rows: dict[tuple, object] = {}
         self._genome_checked: dict[str, bool] = {}
+        self._looked = float("-inf")  # when whole_genome_arrived last read the manifest
         self.gene_symbol = lru_cache(maxsize=4096)(self._gene_symbol)
         self._approved: dict[str, str] | None = None
 
@@ -271,36 +278,72 @@ class DataStore:
         if CACHE_GENOME_CHECK and build in self._genome_checked:
             return self._genome_checked[build]
         # Every record asks, when lifting to the other build. On Windows each look at the disk costs 0.1 ms.
-        found = self._genome_checked[build] = (self.data_dir / GENOME_DIR / f"{build}.fa").is_file()
+        found = self._genome_checked[build] = self._genome_file(build)[0].is_file()
         return found
+
+    def _genome_file(self, build: str) -> tuple[Path, bool]:
+        """The build's FASTA file, and whether it is a quick-start slice of the genome."""
+        while True:
+            entry = self.manifest.get("files", {}).get(f"genome.{build}")
+            path, sliced = named_file(self.data_dir, GENOME_DIR, f"{build}.fa", entry), bool((entry or {}).get("slice"))
+            # A slice is deleted once the whole genome has replaced it, which can be before this store first opens it.
+            if not sliced or path.is_file() or not self.whole_genome_arrived(now=True):
+                return path, sliced
+
+    def whole_genome_arrived(self, now: bool = False) -> bool:
+        """Change over to any whole genome that has replaced a quick-start one since this store opened.
+
+        Returns whether there was one; the genomes then open again when next used. Answers given so
+        far stand, as the slice's bases are the whole genome's. Unless `now`, it looks at most once
+        every LOOK_AGAIN seconds.
+        """
+        files = self.manifest.get("files", {})
+        waiting = [name for name, entry in files.items() if entry.get("slice")]
+        if not waiting or (not now and time.monotonic() - self._looked < LOOK_AGAIN):
+            return False
+        self._looked = time.monotonic()
+        try:
+            latest = read_manifest(self.data_dir / MANIFEST)
+        except (OSError, DataError):
+            return False
+        arrived = {name: entry for name in waiting if (entry := latest.get("files", {}).get(name)) and not entry.get("slice")}
+        if not arrived:
+            return False
+        self.manifest = {**self.manifest, "files": {**files, **arrived}, "pack_pending": latest.get("pack_pending", {})}
+        self._close_genomes()
+        return True
 
     def genome(self, build: str) -> Genome:
         genome = self._genomes.get(build)
         if genome is None:
-            fasta = self.data_dir / GENOME_DIR / f"{build}.fa"
+            fasta, sliced = self._genome_file(build)
             if not fasta.is_file():
                 raise DataError(f"the {build} reference is not installed; run: varshift setup build={build}")
             rcrs = None
             if build == "hg19":
-                hg38 = self.data_dir / GENOME_DIR / "hg38.fa"
+                hg38, hg38_sliced = self._genome_file("hg38")
                 if hg38.is_file():
-                    rcrs = self._rcrs or FastaFile(hg38)
+                    rcrs = self._rcrs or FastaFile(hg38, hg38_sliced)
                     self._rcrs = rcrs
-            genome = Genome(build, fasta, rcrs)
+            genome = Genome(build, fasta, rcrs, slice=sliced)
             self._genomes[build] = genome
         return genome
 
-    def close(self) -> None:
-        for connection in self._connections.values():
-            if connection is not None:
-                connection.close()
-        self._connections.clear()
+    def _close_genomes(self) -> None:
         for genome in self._genomes.values():
             genome.close()
         self._genomes.clear()
         if self._rcrs is not None:
             self._rcrs.close()
             self._rcrs = None
+        self._genome_checked.clear()
+
+    def close(self) -> None:
+        for connection in self._connections.values():
+            if connection is not None:
+                connection.close()
+        self._connections.clear()
+        self._close_genomes()
         for reader in self._score_files.values():
             reader.close()
         self._score_files.clear()

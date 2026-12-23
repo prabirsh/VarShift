@@ -657,7 +657,7 @@ def render_card(record: dict) -> str:
     where = f"exon {effect['exon']}" if effect.get("exon") else (f"intron {effect['intron']}" if effect.get("intron") else "")
     transcript_text = " ".join(filter(None, [transcript.get("accession"), f"({transcript['mane']})" if transcript.get("mane") else None]))
     flags = record.get("flags") or []
-    missing = "not installed" if {"other_build_not_installed", "liftover_data_not_installed"} & set(flags) else "no mapping"
+    missing = "not installed" if {"other_build_not_installed", "liftover_data_not_installed", "other_build_outside_quick_start"} & set(flags) else "no mapping"
     lines = [
         heading,
         f"  Priority    {priority.get('label')}: {'; '.join(priority.get('reasons', []))}",

@@ -238,6 +238,7 @@ For a VCF over 1 MB, VarShift uses up to 4 processes, each with its own read-onl
 | `ref_mismatch_on_other_build` | The mapped position has a different reference base | The other build's key is empty |
 | `ref_alt_swapped_on_other_build` | The other build's reference is this variant's ALT | The "variant" may be the reference allele there |
 | `other_build_not_installed`, `liftover_data_not_installed` | Only one build is set up | Install both with `varshift setup build=both` |
+| `other_build_outside_quick_start` | The other build has only its quick-start genome so far, and that position is outside it | The other build's key is empty until its full genome has downloaded |
 | `other_build_region_not_installed` | That region isn't in the installed reference | Only happens with the demo data |
 | `uniprot_numbering_differs` | The residue differs between the transcript's protein and UniProt, so domain positions aren't reported | Compare in UniProt |
 | `split_from_multiallelic` | This row is one ALT from a multi-allelic VCF line | Informational |

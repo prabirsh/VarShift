@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TypeVar
+
 from .advanced import ALIAS, DATABASES
 from .answer import apply as apply_answer, decide
 from .builds import BUILDS, HG19, HG38, is_mitochondrial, key_contig, parse_build
 from .consequence import UPSTREAM_DISTANCE, SequenceCache, TranscriptEffect, annotate as effect_on, hgvs_g
-from .errors import DataError, InputError
+from .errors import DataError, InputError, OutsideSlice
 from .inputs import ParsedInput, parse_input
 from .links import build_links
 from .priority import assign as assign_priority
 from .liftover import LiftResult, lift
+from .quickstart import follows
 from .resolver import Candidate, Resolver
 from .store import DataStore
 from .suggest import default_transcript_typo
@@ -19,6 +23,7 @@ from .variant import Variant
 
 
 MAX_TRANSCRIPTS_PER_GENE = 5
+_Result = TypeVar("_Result")
 
 
 class Annotator:
@@ -53,11 +58,26 @@ class Annotator:
             raise DataError(f"{build} data is not installed here; run: varshift setup build={build}")
         return build
 
+    def on_whole_genome(self, work: Callable[[], _Result]) -> _Result:
+        """Do some work, and do it again if it ran out of a quick-start genome that the whole one has since replaced."""
+        while True:
+            try:
+                return work()
+            except OutsideSlice:
+                if not self.store.whole_genome_arrived():
+                    raise
+
     def annotate_text(self, text: str, build: str | None = None, gene: str = "", mode: str | None = None) -> list[dict]:
         """Annotate one description. Returns one result per candidate, best candidate first.
 
         Slips with only one sensible reading are fixed first (tidy.py), and the reading is recorded.
         """
+        try:
+            return self.on_whole_genome(lambda: self._annotate_text(text, build, gene, mode))
+        except OutsideSlice as exc:
+            raise OutsideSlice(exc.place, follows(self.store.data_dir, self.store.manifest)) from None
+
+    def _annotate_text(self, text: str, build: str | None, gene: str, mode: str | None) -> list[dict]:
         reading = tidy(text, gene)
         parsed = parse_input(reading.text, gene=gene)
         chosen = self._pick_build(parsed, build)
@@ -194,7 +214,9 @@ class Annotator:
         if not self.store.has(f"transcripts.{variant.build}"):
             return []
         genome = self.store.genome(variant.build)
-        cache = self._sequences.setdefault(variant.build, SequenceCache(genome))
+        cache = self._sequences.get(variant.build)
+        if cache is None or cache.genome is not genome:  # the first time, or since the whole genome arrived
+            cache = self._sequences[variant.build] = SequenceCache(genome)
         overlapping = self.store.transcripts_at(
             variant.build, variant.contig, start, max(end, start + 1), flank=UPSTREAM_DISTANCE
         )
@@ -228,21 +250,24 @@ class Annotator:
         return kept
 
     def _both_builds(self, variant: Variant, flags: list[str]) -> tuple[dict, Variant | None]:
-        genome = self.store.genome(variant.build)
-        positions: dict[str, dict] = {
-            variant.build: {"key": variant.key, "ref_check": "pass", "hgvs_g": hgvs_g(genome, variant)}
-        }
+        own_name = hgvs_g(self.store.genome(variant.build), variant)
+        positions: dict[str, dict] = {variant.build: {"key": variant.key, "ref_check": "pass", "hgvs_g": own_name}}
         other = HG38 if variant.build == HG19 else HG19
-        result: LiftResult = lift(self.store, variant, other)
+
+        def lifted() -> tuple[LiftResult, str | None]:
+            result = lift(self.store, variant, other)
+            return result, hgvs_g(self.store.genome(other), result.variant) if result.variant is not None else None
+
+        try:
+            result, name = self.on_whole_genome(lifted)
+        except OutsideSlice:
+            # This build's answer stands on its own bases, so it is kept, and the flag says what is missing.
+            result, name = LiftResult(flags=["other_build_outside_quick_start"]), None
         for flag in result.flags:
             if flag not in flags:
                 flags.append(flag)
         if result.variant is not None:
-            positions[other] = {
-                "key": result.variant.key,
-                "ref_check": result.ref_check,
-                "hgvs_g": hgvs_g(self.store.genome(other), result.variant),
-            }
+            positions[other] = {"key": result.variant.key, "ref_check": result.ref_check, "hgvs_g": name}
         else:
             positions[other] = {"key": None, "ref_check": result.ref_check, "hgvs_g": None}
         return {build: positions[build] for build in BUILDS}, result.variant

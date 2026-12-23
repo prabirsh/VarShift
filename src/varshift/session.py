@@ -120,9 +120,13 @@ class Session:
             self._note_new_data()
 
     def _note_new_data(self) -> None:
-        """Say once if a background update switched in new data. This session goes on with what it opened."""
+        """Say once if a background update switched in new data. This session goes on with what it opened.
+
+        A whole genome that has replaced the quick start is the exception: it is used from now on.
+        """
         if self.told_new_data or self.demo:
             return
+        self.store.whole_genome_arrived(now=True)
         try:
             now = read_manifest(self.store.data_dir / MANIFEST)
         except (OSError, DataError):

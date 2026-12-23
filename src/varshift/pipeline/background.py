@@ -5,6 +5,9 @@ for your approval are built and checked ahead, ready to switch to in seconds. It
 gives way at once to a setup or update already running, and stops for now when the disk is short of
 space. Each outcome is saved as an event, which the next run tells you about.
 
+Before any update it finishes a setup from the ready-built pack: the whole genome, which that setup left
+for later. The updates then wait for the next start, or, if the genome couldn't be had, go on without it.
+
 It starts no programs itself: updates.py starts it, with fixed arguments.
 """
 
@@ -17,9 +20,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import updates
-from ..config import is_windows_mount
+from ..config import is_windows_mount, load_settings
 from ..errors import VarShiftError
 from ..progress import size_text
+from ..quickstart import named, pending
 from . import runlog
 from .manager import DataManager, LockHeld, UpdateItem, download_total
 
@@ -62,6 +66,40 @@ def _run(data_dir: Path, manager: DataManager | None, log_path: str) -> int:
         )
         return 1
     manager = manager or DataManager(data_dir)
+    try:
+        if pending(data_dir):
+            finished = _finish_setup(data_dir, manager, log_path)
+            if finished or load_settings().get("updates", "on") != "on":
+                return 0 if finished else 1
+    except LockHeld:
+        log.info("a setup or update is already running here; this start does nothing")
+        return 0  # the next start looks again
+    # A genome that couldn't be had makes this a failed run, whatever comes of the updates.
+    return max(_update(data_dir, manager, log_path), 1 if pending(data_dir) else 0)
+
+
+def _finish_setup(data_dir: Path, manager: DataManager, log_path: str) -> bool:
+    """Fetch what a setup from the pack left for later, and save what came of it. Returns whether all of it is here now."""
+    coming = list(pending(data_dir))
+    try:
+        installed, failed = manager.finish_packs()
+    except LockHeld:
+        raise
+    except (VarShiftError, OSError) as exc:
+        runlog.trace("fetching the rest of the setup stopped", exc)
+        installed, failed = [], {name: str(exc) for name in coming}
+    if installed:
+        updates.record_events(data_dir, [updates.finished_event(installed)])
+    if failed:
+        builds = sorted({build for name in failed for build in ("hg19", "hg38") if build in name})
+        elsewhere = f"To get it from its original server instead: varshift setup from=sources build={builds[0] if len(builds) == 1 else 'both'}"
+        reason = "; ".join(dict.fromkeys(reason.rstrip(".") for reason in failed.values()))
+        _problem(data_dir, updates.GENOME, reason, f"{AGAIN} {elsewhere}", log_path=log_path, title=named(failed))
+    return not failed
+
+
+def _update(data_dir: Path, manager: DataManager, log_path: str) -> int:
+    """Run the updates themselves, and save what came of them. Returns 0, or 1 when something failed."""
 
     def room_for(due: list[UpdateItem]) -> bool:
         needed, free = _space_needed(manager, due), shutil.disk_usage(manager.data_dir).free
@@ -131,17 +169,17 @@ def _space_needed(manager: DataManager, due: list[UpdateItem]) -> int:
     return int((downloads + builds) * (1 + SPACE_MARGIN))
 
 
-def _problem(data_dir: Path, about: str, reason: str, then: str, every: timedelta = TELL_AGAIN, log_path: str = "") -> None:
+def _problem(data_dir: Path, about: str, reason: str, then: str, every: timedelta = TELL_AGAIN, log_path: str = "", title: str = WHOLE_RUN) -> None:
     """Save a problem with the whole run as a failed event, told once rather than at every start.
 
-    `log_path` is the run's log, for varshift doctor.
+    `log_path` is the run's log, for varshift doctor, and `title` what the problem kept from being done.
     """
     log.error("background update stopped: %s", reason)
     event = {
         "kind": "failed",
         "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "artifact": "",
-        "title": WHOLE_RUN,
+        "title": title,
         "about": about,
         "reason": reason,
         "then": then,

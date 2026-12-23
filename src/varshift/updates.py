@@ -9,7 +9,9 @@ carry nothing about any variant.
 
 When `config updates` is on, the default, a run that finds something new waiting also starts the
 background updater (pipeline/background.py), the same way and at most once an hour. `check` only
-tells you, and `off` does neither.
+tells you, and `off` does neither. The same process also fetches what a setup from the ready-built
+pack left for later, the whole genome. That is the rest of a setup you agreed to, not an update, so it
+starts whatever `config updates` says.
 
 What a background update did is kept in its own small file of events, apart from the check's answer,
 so the two never write over each other. An update or a failure is told once; a build ready to switch
@@ -29,6 +31,7 @@ from pathlib import Path
 
 from .config import load_settings
 from .errors import DataError
+from .quickstart import arrived, clear_progress, named, pending, read_progress, save_progress, stop_progress, under_way
 from .store import MANIFEST, read_manifest
 
 STATUS_FILE = "update_status.json"
@@ -37,11 +40,15 @@ STARTED_FILE = "update_check.started"
 UPDATE_STARTED_FILE = "update_run.started"
 CHECK_EVERY = timedelta(hours=24)
 RETRY_AFTER = timedelta(hours=1)
+# Someone is waiting for the whole genome, so a download that was cut off starts again sooner than an update.
+RETRY_GENOME = timedelta(minutes=10)
 # A database whose background update failed isn't tried again for this long.
 RETRY_FAILED = timedelta(hours=24)
 OLD_DATA = timedelta(days=30)
 # How long varshift status lists what background updates did; an event not yet told is kept until it is.
 EVENTS_KEPT = timedelta(days=30)
+# What a failure to fetch the whole genome is about: it isn't an update, so it is told in its own words.
+GENOME = "genome"
 REPORTS = "reports"
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -111,10 +118,13 @@ def notice_lines(data_dir: Path, manifest: dict, news: bool = True) -> list[str]
     """The message to show before annotating. Empty when there is nothing to say.
 
     `news` tells what background updates did since the last run, once. varshift status turns it
-    off, since it lists those itself and shouldn't use them up.
+    off, since it lists those itself and shouldn't use them up. With `config updates=off` it says
+    nothing about updates, but still what became of a setup's download of the whole genome.
     """
-    if manifest.get("demo") or load_settings().get("updates") == "off":
+    if manifest.get("demo"):
         return []
+    if load_settings().get("updates") == "off":
+        return _tell_news(data_dir, setup_only=True) if news else []
     now = datetime.now(timezone.utc)
     lines = _tell_news(data_dir) if news else []
     prepared = manifest.get("prepared", {})
@@ -171,6 +181,11 @@ def update_events(data_dir: Path, items: list, manifest: dict, titles: dict) -> 
     if switched:
         events.insert(0, {"kind": "switched", "time": now, "updates": switched})
     return events
+
+
+def finished_event(databases: list[str]) -> dict:
+    """The event for what a setup from the pack left for later, now that it is here."""
+    return {"kind": "finished", "time": datetime.now(timezone.utc).strftime(_STAMP), "databases": sorted(databases)}
 
 
 def record_events(data_dir: Path, events: list[dict]) -> None:
@@ -237,14 +252,21 @@ def local_time(stamp: str) -> str:
         return stamp
 
 
-def _tell_news(data_dir: Path) -> list[str]:
-    """Updates and failures not yet told, then marked told."""
-    news = [event for event in _read_events(data_dir) if not event.get("seen") and event.get("kind") in ("switched", "failed")]
+def _tell_news(data_dir: Path, setup_only: bool = False) -> list[str]:
+    """What arrived and what failed since the last run, then marked told. With `setup_only`, just what a setup left for later."""
+    news = [event for event in _read_events(data_dir) if not event.get("seen") and event.get("kind") in ("switched", "failed", "finished")]
+    if setup_only:
+        news = [event for event in news if event["kind"] == "finished" or event.get("about") == GENOME]
     lines = []
     for event in sorted(news, key=lambda event: event.get("time", "")):
         if event["kind"] == "switched":
             day = _local(event["time"])
             lines.append(f"Updated in the background on {day.day} {day:%B}: {_event_text(event)}. See: varshift changes")
+        elif event["kind"] == "finished":
+            lines.append(arrived(event["databases"]))
+        elif event.get("about") == GENOME:
+            title = event["title"][:1].upper() + event["title"][1:]
+            lines.append(f"{title} could not be downloaded in the background: {event['reason'].rstrip('.')}. {event.get('then', '')}".rstrip())
         else:
             then = event.get("then") or "It will try again tomorrow."
             lines.append(f"The background update of {_label(event['artifact'], event['title'])} failed: {event['reason']}. {then}")
@@ -261,6 +283,8 @@ def _tell_news(data_dir: Path) -> list[str]:
 def _event_text(event: dict) -> str:
     if event["kind"] == "switched":
         return "; ".join(_switched_text(update) for update in event["updates"])
+    if event["kind"] == "finished":
+        return named(event["databases"])
     label = _label(event["artifact"], event["title"])
     if event["kind"] == "prepared":
         return f"{label} {event['version']}{_mane_text(event.get('mane_genes'))}".rstrip()
@@ -312,7 +336,7 @@ def _mane_count(data_dir: Path, entry: dict) -> int | None:
     return len(transcripts.get("mane_genes", [])) if isinstance(transcripts, dict) else None
 
 
-_FIELDS = {"switched": ("updates",), "prepared": ("artifact", "title", "version"), "failed": ("artifact", "title", "reason")}
+_FIELDS = {"switched": ("updates",), "prepared": ("artifact", "title", "version"), "failed": ("artifact", "title", "reason"), "finished": ("databases",)}
 
 
 def _read_events(data_dir: Path) -> list[dict]:
@@ -330,6 +354,8 @@ def _whole(event: dict) -> bool:
         return False
     if event["kind"] == "switched":
         return isinstance(event["updates"], list) and all(isinstance(u, dict) and {"artifact", "title", "version"} <= u.keys() for u in event["updates"])
+    if event["kind"] == "finished":
+        return isinstance(event["databases"], list) and all(isinstance(name, str) for name in event["databases"])
     return True
 
 
@@ -350,11 +376,11 @@ def _local(stamp: str) -> datetime:
     return datetime.strptime(stamp, _STAMP).replace(tzinfo=timezone.utc).astimezone()
 
 
-def _claim(data_dir: Path, marker_name: str) -> bool:
+def _claim(data_dir: Path, marker_name: str, every: timedelta = RETRY_AFTER) -> bool:
     """Allow one start an hour, so a script calling varshift in a loop, or a computer offline, starts just one."""
     marker = Path(data_dir) / marker_name
     try:
-        if marker.exists() and time.time() - marker.stat().st_mtime < RETRY_AFTER.total_seconds():
+        if marker.exists() and time.time() - marker.stat().st_mtime < every.total_seconds():
             return False
         marker.touch()
     except OSError:
@@ -377,20 +403,51 @@ def update_in_background(data_dir: Path) -> bool:
 
     It runs only with `config updates` on, the default. Something is waiting when the last check
     found a release that isn't built and ready already, isn't one you went back from with varshift
-    rollback, and didn't fail in the last day.
+    rollback, and didn't fail in the last day. A genome still to come from a setup is always waiting.
     """
     data_dir = Path(data_dir)
     try:
         manifest = read_manifest(data_dir / MANIFEST)
     except (OSError, DataError):
         return False
-    if manifest.get("demo") or load_settings().get("updates", "on") != "on":
+    if manifest.get("demo"):
+        return False
+    if manifest.get("pack_pending"):
+        return not under_way(data_dir) and _claim(data_dir, UPDATE_STARTED_FILE, RETRY_GENOME) and _start_updater(data_dir)
+    if load_settings().get("updates", "on") != "on":
         return False
     held = recent_failures(data_dir)
     items = read_status(data_dir).get("items", [])
     due = [item for item in items if isinstance(item, dict) and not item.get("ready") and not item.get("undone") and item.get("artifact") not in held]
-    if not due or not _claim(data_dir, UPDATE_STARTED_FILE):
+    return bool(due) and _claim(data_dir, UPDATE_STARTED_FILE) and _start_updater(data_dir)
+
+
+def finish_in_background(data_dir: Path) -> bool:
+    """Start fetching what a setup from the pack just left for later, and return at once. Never raises.
+
+    It doesn't matter when the updater last started: that was for something else, or was cut off.
+    """
+    data_dir = Path(data_dir)
+    coming = pending(data_dir)
+    if not coming:
         return False
+    try:
+        (data_dir / UPDATE_STARTED_FILE).touch()
+    except OSError:
+        return False
+    # Its own first note comes seconds after it starts. Until then this says that it has.
+    before, total = read_progress(data_dir), sum(item["size"] for item in coming.values())
+    save_progress(data_dir, min(before["done"], total) if before else 0, total)
+    if _start_updater(data_dir):
+        return True
+    if before:
+        stop_progress(data_dir)
+    else:
+        clear_progress(data_dir)
+    return False
+
+
+def _start_updater(data_dir: Path) -> bool:
     return _start_detached([sys.executable, "-m", "varshift", "update", "background", f"data={data_dir}"])
 
 

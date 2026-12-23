@@ -38,7 +38,10 @@ def _map_base(db, contig: str, position: int) -> tuple[str, int, int] | None:
 
 
 def lift(store: DataStore, variant: Variant, target_build: str) -> LiftResult:
-    """Map to the other build, then repeat the reference check there."""
+    """Map to the other build, then repeat the reference check there.
+
+    Raises OutsideSlice when the other build's genome is a quick-start slice without the bases for it.
+    """
     if variant.build == target_build:
         return LiftResult(variant, "pass")
     result = LiftResult()
@@ -81,6 +84,7 @@ def lift(store: DataStore, variant: Variant, target_build: str) -> LiftResult:
     if first[2] < 0:
         ref, alt = reverse_complement(ref), reverse_complement(alt)
         result.flags.append("liftover_strand_flipped")
+    target_genome.need(first[0], low, high + 1)
     if not target_genome.covers(first[0], low, high + 1):
         result.flags.append("other_build_region_not_installed")
         return result

@@ -61,7 +61,7 @@ class SequenceCache:
     """Spliced transcript sequences, kept for the transcripts used most recently."""
 
     def __init__(self, genome: Genome, capacity: int = 128):
-        self._genome = genome
+        self.genome = genome
         self._capacity = capacity
         self._items: dict[str, tuple[str, str]] = {}
 
@@ -72,7 +72,7 @@ class SequenceCache:
         key = f"{transcript.accession}@{transcript.contig}:{transcript.tx_low}"
         item = self._items.pop(key, None)
         if item is None:
-            item = _sequences_of(transcript, self._genome)
+            item = _sequences_of(transcript, self.genome)
             if len(self._items) >= self._capacity:
                 self._items.pop(next(iter(self._items)))
         self._items[key] = item
@@ -208,13 +208,14 @@ def _shift_three_prime(genome, contig, start, end, inserted, strand, low, high):
         return start, end, inserted
     window = 512
     if strand > 0:
-        block_start, block = start, genome.fetch(contig, start, min(start + window, high))
+        block_start, block = start, genome.ahead(contig, start, min(start + window, high))
         if start == end:
             while start < high and inserted:
                 index = start - block_start
                 if index >= len(block):
-                    block_start, block = start, genome.fetch(contig, start, min(start + window, high))
+                    block_start, block = start, genome.ahead(contig, start, min(start + window, high))
                     if not block:
+                        genome.need(contig, start, start + 1, repeat=True)
                         break
                     index = 0
                 if block[index] != inserted[0]:
@@ -225,24 +226,26 @@ def _shift_three_prime(genome, contig, start, end, inserted, strand, low, high):
         while end < high:
             index_a, index_b = start - block_start, end - block_start
             if index_b >= len(block):
-                block_start, block = start, genome.fetch(contig, start, min(start + (end - start) + window, high))
+                block_start, block = start, genome.ahead(contig, start, min(start + (end - start) + window, high))
                 index_a, index_b = 0, end - start
                 if index_b >= len(block):
+                    genome.need(contig, end, end + 1, repeat=True)
                     break
             if block[index_a] != block[index_b]:
                 break
             start, end = start + 1, end + 1
         return start, end, inserted
 
-    block_end, block = end, genome.fetch(contig, max(end - window, low), end)
+    block_end, block = end, genome.behind(contig, max(end - window, low), end)
     block_start = block_end - len(block)
     if start == end:
         while start > low and inserted:
             index = start - 1 - block_start
             if index < 0:
-                block_end, block = start, genome.fetch(contig, max(start - window, low), start)
+                block_end, block = start, genome.behind(contig, max(start - window, low), start)
                 block_start = block_end - len(block)
                 if not block:
+                    genome.need(contig, start - 1, start, repeat=True)
                     break
                 index = start - 1 - block_start
             if block[index] != inserted[-1]:
@@ -253,10 +256,11 @@ def _shift_three_prime(genome, contig, start, end, inserted, strand, low, high):
     while start > low:
         index_a, index_b = start - 1 - block_start, end - 1 - block_start
         if index_a < 0:
-            block_end, block = end, genome.fetch(contig, max(end - (end - start) - window, low), end)
+            block_end, block = end, genome.behind(contig, max(end - (end - start) - window, low), end)
             block_start = block_end - len(block)
             index_a, index_b = start - 1 - block_start, end - 1 - block_start
             if index_a < 0:
+                genome.need(contig, start - 1, start, repeat=True)
                 break
         if block[index_a] != block[index_b]:
             break
@@ -279,11 +283,18 @@ def _dup_span(genome, contig, start, inserted, strand, low, high):
     """If inserting here repeats the bases just 5' of the point, return that span."""
     size = len(inserted)
     if strand > 0:
-        if start - size >= low and genome.fetch(contig, start - size, start) == inserted:
-            return start - size, start
-    elif start + size <= high and genome.fetch(contig, start, start + size) == inserted:
-        return start, start + size
-    return None
+        first, last = start - size, start
+        there = genome.behind(contig, first, last) if first >= low else None
+        fits = there is not None and inserted.endswith(there)
+    else:
+        first, last = start, start + size
+        there = genome.ahead(contig, first, last) if last <= high else None
+        fits = there is not None and inserted.startswith(there)
+    if not fits:
+        return None
+    # The bases there agree so far. On a slice they may be only part of what must be compared.
+    genome.need(contig, first, last)
+    return (first, last) if there == inserted else None
 
 
 def _hgvs_c(genome: Genome, tx: Transcript, start: int, end: int, inserted: str) -> str | None:

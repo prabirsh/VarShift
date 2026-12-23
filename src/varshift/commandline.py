@@ -72,13 +72,14 @@ COMMANDS: dict[str, Command] = {
         "Choose hg19, hg38 or both, then download and build the databases",
         options={
             "build": "hg19, hg38 or both. If left out, you are asked",
+            "from": "pack: ready-built data from this project's releases on GitHub, when there is any; sources: build it all here from the original servers",
             "with": "advanced databases to add, separated by commas. See: varshift databases",
             "accept": "advanced databases whose licence you accept, separated by commas",
             **DATA_OPTION,
         },
         flags={
             "yes": "don't ask anything; use the options given",
-            "rebuild": "rebuild even what is already installed",
+            "rebuild": "rebuild even what is already installed, from the original servers",
             **WINDOWS_DRIVE_FLAG,
         },
         examples=("varshift setup", "varshift setup build=hg38 data=/data/varshift yes"),

@@ -42,5 +42,25 @@ class DataError(VarShiftError):
     """Local data is missing, damaged or the wrong version."""
 
 
+class OutsideSlice(DataError):
+    """The answer needs bases that the quick-start genome doesn't hold. The whole genome has them.
+
+    `place` says which bases, and `follows` what is happening about the whole genome, which changes
+    by the minute. A report is read later, so it has `for_report` instead.
+    """
+
+    def __init__(self, place: str, follows: str = ""):
+        self.place = place
+        super().__init__(f"{self._where}." + (f" {follows}" if follows else ""))
+
+    @property
+    def _where(self) -> str:
+        return f"{self.place} is outside the quick-start genome, which covers genes and ClinVar positions"
+
+    @property
+    def for_report(self) -> str:
+        return f"{self._where}; annotate it again once the full genome is here"
+
+
 class SetupError(VarShiftError):
     """Download or build of the local data failed."""

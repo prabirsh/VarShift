@@ -16,10 +16,10 @@ import shutil
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -27,29 +27,30 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .. import __version__, progress
+from .. import __version__, progress, quickstart
 from ..builds import BUILDS, primary_contigs
 from ..errors import DataError, SetupError, VarShiftError
-from ..genome import Genome, open_build_genome
+from ..genome import Genome, open_build_genome, slice_name
 from ..progress import duration_label
-from ..store import DB_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file, read_manifest
+from ..store import DB_DIR, DOWNLOAD_DIR, GENOME_DIR, MANIFEST, SCHEMA_VERSION, DataStore, db_path, named_file, read_manifest
 from ..advanced import ACCEPT, ALIAS, OWN_FILE, artifact_names, get_database
-from . import advanced_builders, builders, changes, runlog
+from . import advanced_builders, builders, changes, pack, runlog
 from .fingerprint import fingerprint
-from .fetch import CHUNK, Fetcher, RemoteInfo, Unreachable, check_free_space, md5_from_list
+from .fetch import CHUNK, Fetcher, NoSpace, RemoteInfo, Unreachable, check_free_space, md5_from_list
 from .lock import DataLock, LockHeld
 
 log = logging.getLogger("varshift.data")
 
 SCORE_DIR = "scores"
 SNAPSHOT_DIR = "snapshots"
-DOWNLOAD_DIR = "downloads"
 STAGING_DIR = "staging"
 REPORT_DIR = "reports"
 # Data folders updated by earlier versions kept the old files in snapshots/; they can still go back to them.
 KEEP_SNAPSHOTS = 2
 # Installed once and never updated, so they keep their fixed names. Everything else gets a new name per build.
 FIXED_KINDS = ("genome", "liftover")
+# Built with the whole genome at hand, because a position anywhere has to be checked against it.
+GENOME_READERS = ("clinvar", "cosmic", "spliceai", "dbsnp", "thousand_genomes", "gnomad")
 # Earlier versions of each database kept for rollback, and updates remembered for undoing.
 KEEP_HISTORY = 2
 KEEP_RUNS = 2
@@ -81,6 +82,8 @@ AHEAD = 3
 AHEAD_CLOSE_WAIT = 5.0
 # Servers asked at once whether they answer, before setup downloads anything.
 PROBES = 8
+# Room left over after installing from the pack, whose sizes are all known beforehand.
+PACK_MARGIN = 256 * 1024**2
 
 
 def load_catalog() -> dict:
@@ -108,6 +111,19 @@ class UpdateItem:
     ready: bool = False
     # What the server has now is the release you went back from with varshift rollback.
     undone: bool = False
+
+
+@dataclass
+class PackNeeds:
+    """What a setup from the packs costs: bytes to download first, bytes that follow in the background, and bytes on disk at the end.
+
+    `built_here` names what no pack has, which is built from its sources, for people.
+    """
+
+    now: int
+    later: int
+    disk: int
+    built_here: list[str]
 
 
 def download_total(items: list[UpdateItem]) -> tuple[int, bool]:
@@ -257,6 +273,18 @@ class DataManager:
         for name in (DB_DIR, GENOME_DIR, SCORE_DIR, DOWNLOAD_DIR, STAGING_DIR, REPORT_DIR):
             (self.data_dir / name).mkdir(exist_ok=True)
 
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the data folder's lock. When the download of the whole genome has it, say so and how long that has left."""
+        with ExitStack() as held:
+            try:
+                held.enter_context(DataLock(self.data_dir / ".lock"))
+            except LockHeld as exc:
+                if not quickstart.under_way(self.data_dir):
+                    raise
+                raise LockHeld(f"{quickstart.follows(self.data_dir, self.load_manifest())} This can start once that is done.") from exc
+            yield
+
     # planning
     def _plan(self, builds: list[str]) -> list[str]:
         order = ["genes", "civic", "proteins"]
@@ -278,7 +306,7 @@ class DataManager:
         kind = self.catalog["artifacts"][name]["kind"]
         if kind == "genome":
             build = self.catalog["artifacts"][name]["build"]
-            fasta = self.data_dir / GENOME_DIR / f"{build}.fa"
+            fasta = named_file(self.data_dir, GENOME_DIR, f"{build}.fa", entry)
             return [fasta, Path(str(fasta) + ".fai")]
         if kind == "phylop":
             return [named_file(self.data_dir, SCORE_DIR, f"{name}.bw", entry)]
@@ -454,11 +482,17 @@ class DataManager:
         return dest, meta
 
     def _cleanup_downloads(self, shared_with: list[str], keep: set[str] = frozenset()) -> None:
-        """Remove downloaded files no database in `shared_with` needs, except the sources in `keep`."""
+        """Remove downloaded files no database in `shared_with` needs, except the sources in `keep`.
+
+        Files of the pack stay while something is still to come from it, so a genome that arrived in
+        part isn't started over. Each of them goes as soon as it is installed.
+        """
         folder = self.data_dir / DOWNLOAD_DIR
         needed = {source for name in shared_with for source in self.catalog["artifacts"][name]["sources"]} | set(keep)
+        if quickstart.pending(self.data_dir):
+            needed.add(pack.PREFIX)
         for path in folder.iterdir():
-            source_id = path.name.split("__", 1)[0]
+            source_id = pack.PREFIX if path.name == quickstart.PROGRESS_FILE else path.name.split("__", 1)[0]
             if source_id not in needed:
                 path.unlink(missing_ok=True)
 
@@ -593,6 +627,8 @@ class DataManager:
     def _genome_for(self, build: str) -> Genome:
         fasta = self.data_dir / GENOME_DIR / f"{build}.fa"
         if not fasta.is_file():
+            if (fasta.parent / slice_name(build)).is_file():
+                raise SetupError(f"this needs the full {build} genome, and only the quick start is here so far. To download the rest now: varshift update")
             raise SetupError(f"the {build} reference must be installed first")
         return open_build_genome(self.data_dir / GENOME_DIR, build)
 
@@ -704,11 +740,15 @@ class DataManager:
     def _place(self, built: dict) -> dict:
         """Move a checked build out of staging, and return its manifest entry. Nothing uses it yet.
 
-        A database gets a new file name, so nothing in use is moved or overwritten.
+        A database gets a new file name, so nothing in use is moved or overwritten. One from the pack
+        comes with its entry, and with checksums that were compared while it was unpacked.
         """
         name = built["name"]
-        entry = self._entry(built)
-        if self.catalog["artifacts"][name]["kind"] in FIXED_KINDS:
+        entry = built.get("entry") or self._entry(built)
+        if entry.get("slice"):
+            entry["file"] = slice_name(self.catalog["artifacts"][name]["build"])
+            targets = self._artifact_paths(name, entry)
+        elif self.catalog["artifacts"][name]["kind"] in FIXED_KINDS:
             targets = self._artifact_paths(name)
         else:
             targets = [self._versioned_path(name, entry["source"]["version"])]
@@ -717,7 +757,8 @@ class DataManager:
             os.replace(source, target)
             if os.name != "nt":
                 target.chmod(0o444 if target.suffix in (".sqlite", ".bw") else 0o644)
-        entry["files"] = {t.name: {"size": t.stat().st_size, "sha256": sha256_of(t)} for t in targets}
+        checksums = built.get("sha256") or [sha256_of(target) for target in targets]
+        entry["files"] = {t.name: {"size": t.stat().st_size, "sha256": checksum} for t, checksum in zip(targets, checksums)}
         return entry
 
     def _switch(self, manifest: dict, name: str, entry: dict, run: str | None = None) -> None:
@@ -725,9 +766,10 @@ class DataManager:
 
         The entry it replaces goes into the entry's history for rollback, and a build prepared for
         the same database is no longer needed, nor is a note that you went back from one of its
-        releases. `run` names the update this is part of.
+        releases. `run` names the update this is part of. A whole genome is no longer still to come,
+        and nobody goes back to a quick-start one.
         """
-        versioned = "file" in entry
+        versioned = "file" in entry and not entry.get("slice")
         previous = manifest["files"].get(name)
         if versioned and previous is not None:
             earlier = {key: value for key, value in previous.items() if key != "history"}
@@ -741,6 +783,12 @@ class DataManager:
                 updated["rolled_back"] = kept
             else:
                 del updated["rolled_back"]
+        if name in manifest.get("pack_pending", {}) and not entry.get("slice"):
+            coming = {other: item for other, item in manifest["pack_pending"].items() if other != name}
+            if coming:
+                updated["pack_pending"] = coming
+            else:
+                del updated["pack_pending"]
         if run is not None and versioned:
             runs = [dict(r) for r in manifest.get("updates", [])]
             if not runs or runs[-1]["stamp"] != run:
@@ -762,8 +810,13 @@ class DataManager:
         options: dict | None = None,
         force: bool = False,
         confirm: Callable[[dict[str, str]], bool] | None = None,
+        packs: dict[str, dict] | None = None,
     ) -> list[dict]:
         """Install the core databases for these builds, and return what was built.
+
+        `packs` holds the ready-built data of the builds that are to come from it, as read_packs
+        gives it. Its quick part is installed now, and the whole genome is left for finish_packs, on
+        record in the manifest. What isn't in a pack, or can't be had from it, is built from its sources.
 
         Every server is asked first whether it answers. If some don't, `confirm` is given why, by
         source, and returns whether to carry on; saying no changes nothing. Without `confirm` setup
@@ -772,58 +825,78 @@ class DataManager:
         """
         options = options or {}
         self._prepare_folders()
-        with DataLock(self.data_dir / ".lock"):
+        with self._locked():
             manifest = self.load_manifest()
             wanted_builds = sorted(set(manifest.get("builds", [])) | set(builds))
             plan = self._plan(wanted_builds)
-            todo = [name for name in plan if force or not self._installed(manifest, name)]
-            problems = self.check_sources(todo)
+            todo, ready, coming = self._divide(manifest, plan, builds, packs or {}, force)
+            sources = [name for name in todo if name not in ready]
+            problems = self.check_sources(sources)
             if problems and confirm is not None and not confirm(problems):
                 return []
             if confirm is None:
                 for problem in problems.values():
                     log.warning("No answer from a server, so what needs it will fail: %s", problem)
+            self._check_pack_room(list(ready.values()))
             manifest["builds"] = wanted_builds
+            if coming:
+                manifest["pack_pending"] = coming
             self._save_manifest(manifest)
             began = time.monotonic()
-            done = []
+            done: list[dict] = []
             failed: dict[str, str] = {}
             # Every file is fetched from the start, a few at a time, so each database builds while later ones download.
-            with self._download_ahead(todo) as ahead:
+            with self._unpack_ahead(ready) as unpacking, self._download_ahead(sources) as ahead:
                 for number, name in enumerate(plan, 1):
                     if name not in todo:
-                        log.info("[%d/%d] %s is already installed", number, len(plan), name)
+                        installed = self._installed(manifest, name)
+                        log.info("[%d/%d] %s %s", number, len(plan), name, "is already installed" if installed else "comes in the background")
                         continue
                     log.info("[%d/%d] %s", number, len(plan), name)
-                    missing = [need for need in self._needs(name) if need in failed]
-                    if missing:
-                        failed[name] = f"it needs the {self._label(missing[0])}, which failed"
-                    else:
-                        try:
-                            built = self._build(name, options, ahead)
+                    try:
+                        built = self._unpacked(manifest, name, ready[name], unpacking) if name in ready else None
+                        if built is None:
+                            self._bring_needs(manifest, name, options, failed, done)
+                            built = self._build(name, options, None if name in ready else ahead)
                             self._publish(manifest, built)
-                        except Exception as exc:  # one database failing doesn't stop the rest
-                            failed[name] = str(exc) if isinstance(exc, VarShiftError) else f"{type(exc).__name__}: {exc}"
-                            runlog.trace(f"{name} failed", exc)
-                            self._drop_staged(name)
-                        else:
-                            log.info("  finished %s in %s", name, duration_label(built["seconds"]))
-                            done.append({"artifact": name, "stats": built["stats"], "seconds": built["seconds"]})
-                    if name in failed:
+                    except Exception as exc:  # one database failing doesn't stop the rest
+                        failed[name] = str(exc) if isinstance(exc, VarShiftError) else f"{type(exc).__name__}: {exc}"
+                        runlog.trace(f"{name} failed", exc)
+                        self._drop_staged(name)
                         log.error("  %s failed: %s", name, failed[name])
+                    else:
+                        self._note_done(done, built)
                     # A failed database's files are kept, so the next run doesn't download them again.
                     self._cleanup_downloads(plan[number:] + list(failed), keep=ahead.busy())
             self._cleanup_downloads(list(failed))
+            self._sweep_slices(manifest)
             self._write_report("setup", {"builds": manifest["builds"], "installed": done, "failed": failed, "log": runlog.current()})
             log.info("Setup finished in %s", duration_label(time.monotonic() - began))
             if failed:
                 raise SetupIncomplete(done, failed, len(todo), {name: self._label(name) for name in failed})
             return done
 
+    def _note_done(self, done: list[dict], built: dict) -> None:
+        """Say a database is finished, and add it to the report. A whole genome takes the place of the slice before it."""
+        log.info("  finished %s in %s", built["name"], duration_label(built["seconds"]))
+        done[:] = [item for item in done if item["artifact"] != built["name"]]
+        done.append({"artifact": built["name"], "stats": built["stats"], "seconds": built["seconds"]})
+
     def _needs(self, name: str) -> list[str]:
         """The core databases this one is built from, besides its own downloads."""
         artifact = self.catalog["artifacts"][name]
         return [f"genome.{artifact['build']}"] if artifact["kind"] == "clinvar" else []
+
+    def _bring_needs(self, manifest: dict, name: str, options: dict, failed: dict[str, str], done: list[dict]) -> None:
+        """Before a build from sources, see that what it is built from is here. A slice isn't a genome to build with."""
+        for need in self._needs(name):
+            if need in failed:
+                raise SetupError(f"it needs the {self._label(need)}, which failed")
+            if manifest["files"].get(need, {}).get("slice"):
+                log.info("  it is built with the whole genome, so that comes first")
+                built = self._build(need, options)
+                self._publish(manifest, built)
+                self._note_done(done, built)
 
     def _label(self, name: str) -> str:
         """A database's name for people, with its build when that isn't in the name already."""
@@ -836,7 +909,7 @@ class DataManager:
         artifact = self.catalog["artifacts"][name]
         staging = self.data_dir / STAGING_DIR
         if artifact["kind"] == "genome":
-            leftovers = [staging / f"{artifact['build']}.fa", staging / f"{artifact['build']}.fa.fai"]
+            leftovers = [staging / f"{file}{end}" for file in (f"{artifact['build']}.fa", slice_name(artifact["build"])) for end in ("", ".fai")]
         else:
             leftovers = [staging / f"{name}.sqlite", staging / f"{name}.bw"]
         for path in leftovers:
@@ -846,7 +919,173 @@ class DataManager:
                 pass  # still open somewhere; the next build of it replaces it
 
     def _installed(self, manifest: dict, name: str) -> bool:
+        """Whether it is here whole. A quick-start genome isn't."""
+        return self._here(manifest, name) and not manifest["files"][name].get("slice")
+
+    def _here(self, manifest: dict, name: str) -> bool:
         return name in manifest["files"] and all(path.exists() for path in self._artifact_paths(name, manifest["files"][name]))
+
+    def _can_wait(self, manifest: dict, name: str) -> bool:
+        """Whether one that comes later can: a genome once its quick start is here, and a mapping between builds always."""
+        return self.catalog["artifacts"][name]["kind"] != "genome" or self._here(manifest, name)
+
+    # the ready-built pack
+    def read_packs(self, builds: list[str]) -> tuple[dict[str, dict], dict[str, SetupError]]:
+        """The ready-built data of each of these builds, and for a build without any, the error that says why."""
+        packs, problems = {}, {}
+        for build in builds:
+            try:
+                packs[build] = pack.read_pack(self.fetcher, build, self.catalog)
+            except SetupError as exc:
+                problems[build] = exc
+        return packs, problems
+
+    def is_set_up(self, builds: list[str]) -> bool:
+        """Whether everything a setup of these builds installs is here, whole."""
+        manifest = self.load_manifest()
+        return all(self._installed(manifest, name) for name in self._plan(sorted(set(manifest.get("builds", [])) | set(builds))))
+
+    def pack_needs(self, builds: list[str], packs: dict[str, dict]) -> PackNeeds:
+        """What a setup of these builds from these packs would download and keep, before anything is changed."""
+        manifest = self.load_manifest()
+        plan = self._plan(sorted(set(manifest.get("builds", [])) | set(builds)))
+        todo, ready, coming = self._divide(manifest, plan, builds, packs, False)
+        listed = {name: item for found in packs.values() for name, item in pack.items(found, pack.REST).items() if name in coming}
+        kept = [item for name, item in ready.items() if name not in listed]  # the whole genome replaces the slice
+        return PackNeeds(
+            now=sum(pack.packed_size(item) for item in ready.values()),
+            later=sum(item["size"] for item in coming.values()),
+            disk=sum(pack.disk_size(item) for item in [*kept, *listed.values()]),
+            built_here=[self._label(name) for name in todo if name not in ready],
+        )
+
+    def _divide(self, manifest: dict, plan: list[str], builds: list[str], packs: dict[str, dict], force: bool) -> tuple[list[str], dict[str, dict], dict[str, dict]]:
+        """What of the plan is to be installed now, which of it the packs have, and what comes later, as the manifest records it.
+
+        What an earlier setup left for later still comes later, unless this one asks for that build
+        from its sources.
+        """
+        packs = {} if force else packs
+        asked = [build for build in builds if build not in packs]
+        coming = {name: item for name, item in manifest.get("pack_pending", {}).items() if not any(build in name for build in asked)}
+        ready: dict[str, dict] = {}
+        for build, listed in packs.items():
+            ready = {**pack.items(listed, pack.QUICK), **ready}
+            for name, item in pack.items(listed, pack.REST).items():
+                if name in plan and not self._installed(manifest, name):
+                    coming.setdefault(name, {"build": build, "release": item["release"], "size": pack.packed_size(item)})
+        todo = [name for name in plan if force or not (self._installed(manifest, name) or name in coming and self._can_wait(manifest, name))]
+        return todo, {name: ready[name] for name in todo if name in ready}, coming
+
+    def needs_genome(self, name: str) -> bool:
+        """Whether an advanced database is built with the whole genome at hand."""
+        return any(artifact["kind"] in GENOME_READERS for key, artifact in self.catalog["artifacts"].items() if key == name or key.startswith(f"{name}."))
+
+    def _check_pack_room(self, listed: list[dict]) -> None:
+        """Raise NoSpace unless these files fit, both as they arrive and unpacked."""
+        if listed:
+            needed = sum(pack.packed_size(item) + pack.disk_size(item) for item in listed)
+            check_free_space(self.data_dir / DOWNLOAD_DIR, needed, "the ready-built data", PACK_MARGIN)
+
+    def _unpack_ahead(self, ready: dict[str, dict]) -> _Ahead:
+        """Start downloading and unpacking these databases from the pack, a few at a time. Take each with `result(name)`."""
+        ahead = _Ahead()
+        for name, item in ready.items():
+            ahead.submit(name, lambda stop, item=item: pack.fetch(self.fetcher, item, self.data_dir / DOWNLOAD_DIR, self.data_dir / STAGING_DIR, stop))
+        return ahead
+
+    def _unpacked(self, manifest: dict, name: str, item: dict, unpacking: _Ahead) -> dict | None:
+        """Install a database the pack has. None when the pack's copy can't be had, so it is to be built from its sources."""
+        started = time.time()
+        try:
+            return self._install_packed(manifest, name, item, unpacking.result(name), started)
+        except NoSpace:
+            raise  # building it takes more room still
+        except SetupError as exc:
+            log.warning("  the ready-built %s can't be used, so it is built here from its sources: %s", name, exc)
+            runlog.trace(f"the ready-built {name} can't be used", exc)
+            self._drop_staged(name)
+            pack.forget(self.data_dir / DOWNLOAD_DIR, item)
+            return None
+
+    def _install_packed(self, manifest: dict, name: str, item: dict, files: list[Path], started: float) -> dict:
+        """Switch to a database unpacked from the pack. Its entry says what it was built from, wherever that was."""
+        entry = {key: item["entry"][key] for key in pack.ENTRY_KEYS if key in item["entry"]}
+        entry["from_pack"] = item["release"]
+        if item.get("fingerprint"):
+            entry["fingerprint"] = item["fingerprint"]
+        built = {
+            "name": name,
+            "files": files,
+            "sha256": [file["sha256"] for file in pack.files_of(item)],
+            "entry": entry,
+            "stats": entry.get("stats", {}),
+        }
+        self._publish(manifest, built)
+        pack.forget(self.data_dir / DOWNLOAD_DIR, item)
+        return {**built, "seconds": round(time.time() - started, 1)}
+
+    def finish_packs(self) -> tuple[list[str], dict[str, str]]:
+        """Install what a setup from the pack left for later: the whole genome, and the mapping between builds.
+
+        Returns what was installed, and why each of the others couldn't be. When GitHub doesn't
+        answer they stay on record for the next run, which carries the downloads on. When the pack is
+        gone, or its files are damaged, they come from their original sources instead.
+        """
+        self._prepare_folders()
+        with self._locked():
+            manifest = self.load_manifest()
+            coming = manifest.get("pack_pending", {})
+            if not coming:
+                return [], {}
+            packs, problems = self.read_packs(sorted({item["build"] for item in coming.values()}))
+            listed = {build: pack.items(found, pack.REST) for build, found in packs.items()}
+            packed = {name: listed[item["build"]][name] for name, item in coming.items() if name in listed.get(item["build"], {})}
+            total = sum(pack.packed_size(packed[name]) if name in packed else item["size"] for name, item in coming.items())
+            began = time.monotonic()
+            installed: list[str] = []
+            failed: dict[str, str] = {}
+            shown = progress.current()
+            try:
+                with pack.Saved(self.data_dir, total, stream=shown.stream, interactive=shown.interactive, width=shown.width):
+                    for name, item in coming.items():
+                        log.info("Fetching what the quick start left for later: %s (%s)", self._label(name), progress.size_text(item["size"]))
+                        try:
+                            if isinstance(problems.get(item["build"]), Unreachable):
+                                raise problems[item["build"]]
+                            self._finish(manifest, name, packed.get(name))
+                            installed.append(name)
+                        except Exception as exc:  # the quick start goes on working, and the next run tries again
+                            failed[name] = str(exc) if isinstance(exc, VarShiftError) else f"{type(exc).__name__}: {exc}"
+                            log.warning("  %s is still to come: %s", name, failed[name])
+                            runlog.trace(f"{name} failed", exc)
+                            self._drop_staged(name)
+            finally:
+                quickstart.stop_progress(self.data_dir)
+            self._cleanup_downloads([])  # once nothing is left to come, the progress note goes as well
+            self._sweep_slices(manifest)
+            self._write_report("finish", {"installed": installed, "failed": failed, "log": runlog.current()})
+            log.info("Finished in %s", duration_label(time.monotonic() - began))
+            return installed, failed
+
+    def _finish(self, manifest: dict, name: str, item: dict | None) -> None:
+        """Install one database left for later, from the pack if it has it, else from its source."""
+        started = time.time()
+        if item is not None:
+            self._check_pack_room([item])
+            try:
+                files = pack.fetch(self.fetcher, item, self.data_dir / DOWNLOAD_DIR, self.data_dir / STAGING_DIR)
+            except (Unreachable, NoSpace):
+                raise
+            except SetupError as exc:
+                log.warning("  the ready-built %s can't be used, so it comes from its source: %s", name, exc)
+                runlog.trace(f"the ready-built {name} can't be used", exc)
+                self._drop_staged(name)
+                pack.forget(self.data_dir / DOWNLOAD_DIR, item)
+            else:
+                self._install_packed(manifest, name, item, files, started)
+                return
+        self._publish(manifest, self._build(name, {}))
 
     # advanced databases
 
@@ -867,7 +1106,7 @@ class DataManager:
             if not Path(file).is_file():
                 raise SetupError(f"cannot find the file {file}")
         self._prepare_folders()
-        with DataLock(self.data_dir / ".lock"):
+        with self._locked():
             manifest = self.load_manifest()
             builds = manifest.get("builds", [])
             if not builds:
@@ -890,7 +1129,7 @@ class DataManager:
         database = get_database(name)
         if database is None or database.access == ALIAS:
             raise SetupError(f"{name} is not an advanced database you can remove; see: varshift databases")
-        with DataLock(self.data_dir / ".lock"):
+        with self._locked():
             manifest = self.load_manifest()
             gone = []
             for artifact in list(manifest.get("files", {})):
@@ -984,11 +1223,11 @@ class DataManager:
         """
         approve = approve or []
         options = options or {}
-        hold = hold or {}
         self._prepare_folders()
-        with DataLock(self.data_dir / ".lock"):
+        with self._locked():
             items = self.check_updates()
             manifest = self.load_manifest()
+            hold = {**self._waiting_for_genome(manifest), **(hold or {})}
             run = _run_stamp(manifest)
             order = {"genome": 0, "liftover": 1, "transcripts": 2, "clinvar": 3}
             work: list[tuple[str, UpdateItem]] = []
@@ -1053,6 +1292,16 @@ class DataManager:
             for item in items:
                 runlog.note(f"{item.artifact}: {item.action}" + (f", {item.detail}" if item.detail else ""))
             return items
+
+    def _waiting_for_genome(self, manifest: dict) -> dict[str, str]:
+        """The databases that can't be built yet, because their build has only its quick-start genome, each with why."""
+        waiting = {}
+        for name in manifest["files"]:
+            artifact = self.catalog["artifacts"].get(name, {})
+            build = artifact.get("build")
+            if artifact.get("kind") in GENOME_READERS and manifest["files"].get(f"genome.{build}", {}).get("slice"):
+                waiting[name] = f"it is built with the full {build} genome, which is still to come; its current version stays in use"
+        return waiting
 
     def _apply_update(self, manifest: dict, item: UpdateItem, run: str, options: dict, prepare: bool = False, newer: bool = False) -> None:
         """Build and check a new version, then switch to it, or with `prepare` keep it ready instead.
@@ -1163,7 +1412,7 @@ class DataManager:
         The manifest points back to the earlier files, which were kept beside the new ones, so no
         file moves. Folders updated by earlier versions of VarShift go back to their snapshots.
         """
-        with DataLock(self.data_dir / ".lock"):
+        with self._locked():
             manifest = self.load_manifest()
             runs = manifest.get("updates", [])
             stamps = [run["stamp"] for run in runs]
@@ -1294,6 +1543,22 @@ class DataManager:
                     log.info("  %s is still open; it will be removed next time", path.name)
                     continue
                 deleted.append(path.name)
+        return deleted + self._sweep_slices(manifest)
+
+    def _sweep_slices(self, manifest: dict) -> list[str]:
+        """Delete the quick-start genomes the whole ones have replaced, unless something still has them open."""
+        deleted = []
+        for build in BUILDS:
+            if manifest.get("files", {}).get(f"genome.{build}", {}).get("slice"):
+                continue
+            for name in (slice_name(build), f"{slice_name(build)}.fai"):
+                path = self.data_dir / GENOME_DIR / name
+                try:
+                    if path.is_file():
+                        os.remove(path)
+                        deleted.append(name)
+                except PermissionError:
+                    log.info("  %s is still open; it will be removed next time", name)
         return deleted
 
     # verify

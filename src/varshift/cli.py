@@ -20,16 +20,17 @@ from .batch import annotate_lines, annotate_list, annotate_vcf, split_queries, v
 from .builds import parse_build
 from .commandline import COMMANDS, Values, parse, render_help
 from .config import data_dir_and_source, default_data_dir, forget_setting, is_windows_mount, load_settings, resolve_data_dir, save_setting
-from .errors import DataError, InputError, ReferenceMismatch, ResolveError, SetupError, VarShiftError
+from .errors import DataError, InputError, OutsideSlice, ReferenceMismatch, ResolveError, SetupError, VarShiftError
 from .examples import render_examples
 from .output import ReportContext, ReportFolder, ScreenSink, default_folder, format_of, open_file_sink, render_card
 from .pipeline import runlog
 from .progress import Progress
+from .quickstart import FINISH, follows, named, pending, slices
 from .session import Session
 from .store import DataStore
 from .suggest import Option, Question, apply_choice, option_texts, suggest, typo_note, typo_question
 from .term import SETTINGS, Terminal
-from .updates import check_in_background, clear_applied, event_lines, notice_lines, read_status, update_in_background
+from .updates import check_in_background, clear_applied, event_lines, finish_in_background, notice_lines, read_status, update_in_background
 from .vcf import looks_like_vcf
 
 log = logging.getLogger("varshift")
@@ -511,6 +512,12 @@ def _setup(values: Values) -> int:
     build = _BUILD_CHOICES.get(build.lower())
     if build is None:
         raise InputError("build must be hg19, hg38 or both")
+    origin = values.get("from")
+    if origin is not None and origin.lower() not in ("pack", "sources"):
+        raise InputError(f"from= takes pack or sources, not {origin!r}")
+    origin = origin and origin.lower()
+    if origin == "pack" and values.has("rebuild"):
+        raise InputError("rebuild builds every database here from its sources, so leave out from=pack, or leave out rebuild")
     data_text = values.get("data")
     if data_text is None and interactive:
         data_text = _ask("\nWhere should the data go?", str(resolve_data_dir()))
@@ -536,18 +543,28 @@ def _setup(values: Values) -> int:
                 accepted.add(database.name)
             else:
                 raise InputError(f"{database.title} needs you to accept its terms; add accept={database.name} if they fit your use")
-    transfer, kept, free, duration = _CORE_NEEDS[build]
-    print(f"\nThis will install: {'hg19 and hg38' if build == 'both' else build} into {data_dir}")
-    print(f"  Download   {transfer}")
-    print(f"  Disk       {kept} kept, and keep {free} free during setup")
-    print(f"  Time       {duration} on a 2 MB/s connection. If it stops, run it again and it carries on")
-    if with_names:
-        print(f"  Advanced   {', '.join(with_names)}")
-    if interactive and _ask("Start? yes or no:", "yes").lower() not in ("y", "yes"):
-        print("Nothing was changed.")
-        return 1
     builds = ["hg19", "hg38"] if build == "both" else [build]
     manager = DataManager(data_dir)
+    # With nothing left to install there is nothing to ask GitHub about.
+    packs = {} if origin == "sources" or values.has("rebuild") or manager.is_set_up(builds) else _packs_for(manager, builds)
+    print(f"\nThis will install: {' and '.join(builds)} into {data_dir}")
+    if with_names:
+        print(f"  Advanced   {', '.join(with_names)}")
+    if packs:
+        needs = manager.pack_needs(builds, packs)
+        _print_pack_needs(needs)
+        question = _pack_question(list(packs), needs) if needs.now or needs.later else "Start? [Y/n]"
+        if interactive and origin is None and _ask(question).lower() not in ("", "y", "yes"):
+            packs = {}
+            _print_source_needs(build)
+            if _ask("Build it here from the original servers instead? yes or no:", "no").lower() not in ("y", "yes"):
+                print("Nothing was changed.")
+                return 1
+    else:
+        _print_source_needs(build)
+        if interactive and _ask("Start? yes or no:", "yes").lower() not in ("y", "yes"):
+            print("Nothing was changed.")
+            return 1
     # Saved first, so that running setup again after an interruption offers this same folder.
     save_setting("data_dir", str(data_dir))
     declined = []
@@ -562,16 +579,19 @@ def _setup(values: Values) -> int:
         return False
 
     # The command that finishes a setup that built only part of what it should.
-    again = " ".join(["varshift setup", f"build={build}", *(f"with={name}" for name in with_names), *(f"accept={name}" for name in sorted(accepted))])
+    chosen = [f"from={origin}"] if origin else []
+    again = " ".join(["varshift setup", f"build={build}", *chosen, *(f"with={name}" for name in with_names), *(f"accept={name}" for name in sorted(accepted))])
     with Progress.for_terminal(), runlog.run_log(data_dir, "setup") as log_path:
         try:
-            manager.setup(builds, {}, values.has("rebuild"), confirm=confirm if interactive else None)
+            manager.setup(builds, {}, values.has("rebuild"), confirm=confirm if interactive else None, packs=packs)
         except SetupIncomplete as incomplete:
             unfinished = incomplete
             runlog.note(unfinished.summary(again))
         else:
             unfinished = None
             if not declined:
+                if pending(data_dir) and any(manager.needs_genome(get_database(name).name) for name in with_names):
+                    manager.finish_packs()
                 for name in with_names:
                     manager.add(name, {"accepted": True})
     if declined:
@@ -585,7 +605,52 @@ def _setup(values: Values) -> int:
         return 1
     print(f"\nInstalled into {data_dir}. Checking it with known variants.", file=sys.stderr)
     values.options["data"] = str(data_dir)
-    return _selftest(values)
+    code = _selftest(values)
+    if coming := pending(data_dir):
+        rest = f"The rest of the genome ({_size_text(sum(item['size'] for item in coming.values()))})"
+        if finish_in_background(data_dir):
+            rest += " is downloading in the background; varshift status shows how far it has got."
+        else:
+            rest += f" downloads after your next run, or now with: {FINISH}"
+        print(f"\n{'Ready: you can annotate now. ' if code == 0 else ''}{rest}")
+    return code
+
+
+def _packs_for(manager, builds: list[str]) -> dict[str, dict]:
+    """The ready-built data there is for these builds. For a build without any, says why."""
+    packs, problems = manager.read_packs(builds)
+    for build, problem in problems.items():
+        print(f"\nNo ready-built {build} data: {str(problem).rstrip('.')}")
+        print(f"{build} is built here from the original servers instead.")
+    return packs
+
+
+def _print_source_needs(build: str) -> None:
+    transfer, kept, free, duration = _CORE_NEEDS[build]
+    print(f"  Download   {transfer}")
+    print(f"  Disk       {kept} kept, and keep {free} free during setup")
+    print(f"  Time       {duration} on a 2 MB/s connection. If it stops, run it again and it carries on")
+
+
+def _print_pack_needs(needs) -> None:
+    """The sizes are the pack's own, from its list of files."""
+    if needs.now:
+        minutes = _build_time_text(needs.now / (2 * 1024**2))
+        print(f"  Download   {_size_text(needs.now)} to start" + (f", then {_size_text(needs.later)} in the background" if needs.later else ""))
+        print(f"  Time       {minutes} on a 2 MB/s connection, and then you can annotate. If it stops, run it again and it carries on")
+    elif needs.later:
+        print(f"  Download   {_size_text(needs.later)} in the background")
+    if needs.disk:
+        print(f"  Disk       {_size_text(needs.disk)} more, once everything is here")
+    if needs.built_here:
+        print(f"  Built here {', '.join(needs.built_here)}, from the original servers")
+
+
+def _pack_question(builds: list[str], needs) -> str:
+    """Download ready-built hg19 data from GitHub: 506 MB to start, then 905 MB in the background? [Y/n]"""
+    parts = [f"{_size_text(needs.now)} to start"] if needs.now else []
+    parts += [f"{'then ' if parts else ''}{_size_text(needs.later)} in the background"] if needs.later else []
+    return f"Download ready-built {' and '.join(builds)} data from GitHub: {', '.join(parts)}? [Y/n]"
 
 
 def _add(values: Values) -> int:
@@ -686,9 +751,16 @@ def _update(values: Values) -> int:
     asking = sys.stdin.isatty() and not values.has("yes") and not values.has("check")
     # A check changes nothing and shows all it finds, so only a real update keeps a log.
     logged = contextlib.nullcontext() if values.has("check") else runlog.run_log(data_dir, "update")
+    coming = {} if values.has("check") else pending(data_dir)
     with Progress.for_terminal(), logged as log_path:
+        # The rest of a setup from the ready-built data comes first: ClinVar, for one, is built with the whole genome.
+        finished, missing = manager.finish_packs() if coming else ([], {})
         items = manager.update(values.items("approve"), check_only=values.has("check"), confirm=confirm if asking else None)
-    failed = False
+    if finished:
+        print(f"{_capital(named(finished))} {'are' if named(finished).endswith('s') else 'is'} here now.")
+    for name, reason in missing.items():
+        print(f"{_capital(named([name]))} is still to come: {reason}")
+    failed = bool(missing)
     updated = 0
     waiting = 0
     for item in items:
@@ -711,6 +783,10 @@ def _update(values: Values) -> int:
     if failed and log_path is not None:
         print(f"The full log is in {log_path}")
     return 1 if failed else 0
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _size_text(size: int) -> str:
@@ -791,6 +867,8 @@ def _status(values: Values) -> int:
         manifest = store.manifest
         print(f"Data folder   {data_dir}")
         print(f"Builds        {', '.join(manifest.get('builds', []))}")
+        if started := slices(manifest):
+            print(f"Genome        {' and '.join(started)} quick start: genes and ClinVar positions. {follows(data_dir, manifest)}")
         print(f"Last updated  {manifest.get('updated')}")
         print(f"Update check  {read_status(data_dir).get('checked_at', 'not run yet')}")
         print(schedule.status_line(data_dir))
@@ -834,6 +912,9 @@ def _doctor(values: Values) -> int:
     manager = DataManager(data_dir)
     manifest = manager.load_manifest()
     print(f"{'ok':8} Installed builds: {', '.join(manifest.get('builds', []))}")
+    if started := slices(manifest):
+        whole = _capital(named(f"genome.{build}" for build in started))
+        print(f"{'Not yet':8} {whole}: only the quick start is here, which covers genes and ClinVar positions. {follows(data_dir, manifest)}")
     for name, entry in sorted(manifest.get("files", {}).items()):
         for target in manager._artifact_paths(name, entry):
             if not target.is_file():
@@ -969,6 +1050,8 @@ def _explain(values: Values) -> int:
     store = DataStore(data_dir)
     try:
         return run_explain(store, values.positional, values.get("build"), values.get("gene") or "", mode)
+    except OutsideSlice as exc:
+        raise OutsideSlice(exc.place, follows(data_dir, store.manifest)) from None
     finally:
         store.close()
 

@@ -15,7 +15,7 @@ from unittest import mock
 from varshift import cli, priority, updates
 from varshift.commandline import COMMANDS, parse, render_help
 from varshift.config import data_dir_and_source, default_data_dir, is_windows_mount, load_settings, resolve_data_dir, save_setting
-from varshift.errors import InputError
+from varshift.errors import InputError, SetupError
 
 
 class Parsing(unittest.TestCase):
@@ -249,7 +249,14 @@ class FakeManager:
     def __init__(self, data_dir):
         type(self).calls.append(("data", data_dir))
 
-    def setup(self, builds, options, force, confirm=None):
+    def is_set_up(self, builds):
+        return False
+
+    def read_packs(self, builds):
+        """No pack, as when none is published: these tests are about building from the sources."""
+        return {}, {build: SetupError("there is none") for build in builds}
+
+    def setup(self, builds, options, force, confirm=None, packs=None):
         type(self).calls.append(("setup", builds, options, force))
         if self.problems and confirm is not None and not confirm(self.problems):
             type(self).calls.append(("declined",))

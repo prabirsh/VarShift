@@ -15,7 +15,7 @@ Sizes and dates were read from each server on 1 November 2026, using header requ
 | - | - | - | -: | - | - |
 | hg19 reference (UCSC) | REF check, sequence | 904.8 MB | Aug 2018 | Once | UCSC states genome data is free for public and commercial use |
 | hg38 reference (UCSC) | REF check, sequence | 938.1 MB | Jan 2014 | Once | Same |
-| Chain files (Ensembl), both directions | Cross-build mapping | 1.0 MB | Jul 2014 | Once | Ensembl data; licence terms for these files not confirmed |
+| Chain files (Ensembl), both directions | Cross-build mapping | 1.0 MB | Jul 2014 | Once | Ensembl places no restrictions on use of its data; third parties may hold rights in some of it |
 | RefSeq GRCh37 | hg19 transcripts | 28.8 MB | Mar 2022 | Your approval | NCBI places no restrictions on reuse; submitters may hold rights it can't clear |
 | RefSeq GRCh38 | hg38 transcripts | 74.2 MB | Aug 2024 | Your approval | Same |
 | GENCODE v19 | hg19 Ensembl transcripts | 44.3 MB | Feb 2016 | Your approval | GENCODE describes its data as open access |

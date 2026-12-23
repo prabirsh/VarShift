@@ -63,7 +63,7 @@ def run_explain(store: DataStore, text: str, build: str | None, gene: str, mode:
     _print_queries(store.sql_log, started)
     store.sql_log.clear()
     print(f"    Result: {len(candidates)} candidate(s): {', '.join(c.variant.key for c in candidates[:6])}")
-    print(f"    The REF base was read from genome/{chosen}.fa through its .fai index and matched.\n")
+    print(f"    The REF base was read from genome/{store.genome(chosen).path.name} through its .fai index and matched.\n")
 
     best = candidates[0]
     print("Step 3. Annotate the best candidate. Each line below is one indexed lookup, not a scan of the file.")

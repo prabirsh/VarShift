@@ -26,6 +26,7 @@ FLAG_HELP: dict[str, tuple[str, str]] = {
     "ref_alt_swapped_on_other_build": ("The other build's reference is this variant's ALT.", "The variant may be the reference allele there."),
     "other_build_not_installed": ("Only one build is set up.", "To get both: varshift setup build=both"),
     "liftover_data_not_installed": ("The mapping between builds isn't installed.", "To get it: varshift setup build=both"),
+    "other_build_outside_quick_start": ("The other build has only its quick-start genome so far, and that position is outside it.", "The other build's key is empty until its full genome has downloaded."),
     "other_build_region_not_installed": ("That region isn't in the installed reference.", "This only happens with the demo data."),
     "uniprot_numbering_differs": ("The residue differs between the transcript's protein and UniProt, so domain positions aren't reported.", "Compare in UniProt."),
     "split_from_multiallelic": ("This row is one ALT from a multi-allelic VCF line.", "Informational."),

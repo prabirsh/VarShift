@@ -11,8 +11,9 @@ from pathlib import Path
 
 from .annotate import Annotator
 from .builds import canonical_contig, parse_build
-from .errors import DataError, InputError, ReferenceMismatch, VarShiftError
+from .errors import DataError, InputError, OutsideSlice, ReferenceMismatch, VarShiftError
 from .inputs import clean_text
+from .quickstart import follows, slices
 from .resolver import Candidate
 from .store import DataStore
 from .suggest import option_texts, suggest
@@ -44,12 +45,18 @@ def _annotate_record(annotator: Annotator, record, columns: list[str], build: st
     if not record.is_plain:
         message = f"allele {record.alt} is not a plain sequence"
         return _error_record(raw, "vcf", build, message, "symbolic_allele_skipped", extra), prefix, "symbolic_skipped"
-    try:
+
+    def annotated() -> dict:
         contig = canonical_contig(record.chrom, build)
         variant = normalize(annotator.store.genome(build), contig, record.pos, record.ref, record.alt)
-        result = annotator.annotate_candidate(Candidate(variant, via="vcf"))
+        return annotator.annotate_candidate(Candidate(variant, via="vcf"))
+
+    try:
+        result = annotator.on_whole_genome(annotated)
     except ReferenceMismatch as exc:
         return _error_record(raw, "vcf", build, str(exc), "ref_mismatch", extra), prefix, "ref_mismatch"
+    except OutsideSlice as exc:
+        return _error_record(raw, "vcf", build, exc.for_report, "not_annotated", extra), prefix, "outside_the_quick_start"
     except VarShiftError as exc:
         return _error_record(raw, "vcf", build, str(exc), "not_annotated", extra), prefix, "not_annotated"
     result["input"] = {"raw": raw, "type": "vcf", "build": build, **(extra or {})}
@@ -115,6 +122,13 @@ def annotate_vcf(annotator: Annotator, path: Path, writer, build: str | None, wo
     with VcfReader(path) as reader:
         chosen = _vcf_build(reader, build)
         columns = reader.header.columns
+        if chosen in slices(annotator.store.manifest):
+            log.warning(
+                "only the quick-start %s genome is here, so far. Positions outside genes and ClinVar, which are most of a whole genome's, "
+                "will get no answer in this run. %s",
+                chosen,
+                follows(annotator.store.data_dir, annotator.store.manifest),
+            )
         if workers > 1:
             results = _in_parallel(annotator, reader.records(), columns, chosen, workers, mode)
         else:
@@ -191,7 +205,8 @@ def annotate_lines(
             counts["errors"] += 1
             reading = tidy(text, gene)
             extra = {"read_as": reading.text if reading.changed else "", "read_as_notes": list(reading.notes), "mode": mode}
-            record = _error_record(text, "list", build, str(exc), "not_annotated", extra)
+            message = exc.for_report if isinstance(exc, OutsideSlice) else str(exc)
+            record = _error_record(text, "list", build, message, "not_annotated", extra)
             # Only the quick suggestions, and only for the first failures, so a broken file can't run for hours.
             texts = option_texts(suggest(annotator.store, text, exc, build, fast_only=True, gene=gene)) if counts["errors"] <= MAX_SUGGESTED else []
             if texts:

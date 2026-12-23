@@ -11,7 +11,7 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `suggest.py` | When a description fails, offer what it probably meant, from the installed data |
 | `hgvs.py` | Parse c., g. and p. change descriptions |
 | `builds.py` | Contig names, lengths and accessions for hg19 and hg38; work out a VCF's build |
-| `genome.py` | Read reference bases through a memory map |
+| `genome.py` | Read reference bases through a memory map. On a quick-start slice, a read it doesn't cover stops with `OutsideSlice` |
 | `variant.py` | Check REF, trim and left-align |
 | `transcripts.py` | Transcript model and the arithmetic between genome and c. or n. positions |
 | `resolver.py` | Turn c., p. and rs input into normalised variants, keeping every candidate |
@@ -37,6 +37,7 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `explain.py` | Print each step, file and query for one variant |
 | `pipeline/fetch.py` | Downloads, in pieces over several connections where a server allows it, and the one-try check of whether a server answers. **The only module that opens a network connection** |
 | `pipeline/builders.py`, `pipeline/advanced_builders.py` | Turn source files into databases |
+| `pipeline/slice.py` | Cut the quick-start genome: windows around every exon and ClinVar position |
 | `pipeline/updatecheck.py` | The background half of the update notice |
 | `pipeline/background.py` | The background updater: `varshift update background`, at low priority, recording what it did |
 | `pipeline/runlog.py` | The log each `setup`, `update`, `add` and background update keeps in `reports/`, with the traceback of anything that failed |

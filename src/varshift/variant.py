@@ -59,6 +59,7 @@ def normalize(genome: Genome, contig: str, pos: int, ref: str, alt: str) -> Vari
     if pos < 1 or (length is not None and pos + len(ref) - 1 > length):
         raise InputError(f"position {contig}:{pos} is outside the contig on {genome.build}")
     genome.require(contig)
+    genome.need(contig, pos - 1, pos - 1 + len(ref))
     if not genome.covers(contig, pos - 1, pos - 1 + len(ref)):
         raise InputError(f"{contig}:{pos} is not covered by the installed {genome.build} reference")
     found = genome.fetch(contig, pos - 1, pos - 1 + len(ref))
@@ -84,13 +85,19 @@ def _left_align(genome: Genome, contig: str, pos: int, ref: str, alt: str) -> tu
         elif (not ref or not alt) and pos > 1:
             if pos - 2 < block_start or not block:
                 block_start = max(pos - 1 - _LEFT_ALIGN_BLOCK, 0)
-                block = genome.fetch(contig, block_start, pos - 1)
+                block = genome.behind(contig, block_start, pos - 1)
+                block_start = pos - 1 - len(block)
                 if not block:
+                    genome.need(contig, pos - 2, pos - 1, repeat=True)
                     break  # at the start of a demo window; left-aligned as far as data allows
             base = block[pos - 2 - block_start]
             ref, alt, pos = base + ref, base + alt, pos - 1
         else:
             break
+    if not ref or not alt:
+        # Nothing before it, at a chromosome's first base or a demo window's: VCF then uses the base after.
+        after = genome.fetch(contig, pos - 1 + len(ref), pos + len(ref))
+        ref, alt = ref + after, alt + after
     while len(ref) > 1 and len(alt) > 1 and ref[0] == alt[0]:
         ref, alt, pos = ref[1:], alt[1:], pos + 1
     return pos, ref, alt
