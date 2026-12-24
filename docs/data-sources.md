@@ -1,6 +1,6 @@
 # Data sources, licences and links
 
-Every file comes directly from its original source to your computer. The list that controls this is [`src/varshift/data/sources.json`](../src/varshift/data/sources.json). This repository redistributes only a small demo subset.
+Every file comes directly from its original source to your computer, unless you choose [ready-built data](run-guide.md#2-set-up-the-databases), which this project makes from the same sources and hasn't published yet. The list that controls this is [`src/varshift/data/sources.json`](../src/varshift/data/sources.json). This repository redistributes only a small demo subset.
 
 Sizes and dates were read from each server on 1 November 2026, using header requests.
 

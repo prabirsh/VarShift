@@ -156,6 +156,7 @@ def readonly_uri(path: Path) -> str:
 
 def open_readonly(path: Path) -> sqlite3.Connection:
     uri = readonly_uri(path)
+    con = None
     try:
         con = sqlite3.connect(uri, uri=True)
         con.execute("PRAGMA query_only=ON")
@@ -163,6 +164,8 @@ def open_readonly(path: Path) -> sqlite3.Connection:
         con.execute("PRAGMA cache_size=-16000")
         con.execute("PRAGMA mmap_size=268435456")
     except sqlite3.Error as exc:
+        if con is not None:
+            con.close()
         raise DataError(f"cannot open {path}: {exc}") from exc
     con.row_factory = sqlite3.Row
     return con
@@ -564,7 +567,7 @@ class DataStore:
             return []
         return db.execute(
             "SELECT c.* FROM clinvar_names n JOIN clinvar c ON c.variation_id=n.variation_id "
-            "WHERE n.gene=? AND n.protein_style=?",
+            "WHERE n.gene=? AND n.protein_style=? ORDER BY c.contig, c.pos, c.ref, c.alt",
             (gene, style),
         ).fetchall()
 
@@ -572,7 +575,8 @@ class DataStore:
         db = self._db(f"clinvar.{build}")
         if db is None:
             return []
-        return db.execute("SELECT * FROM clinvar_names WHERE variation_id=?", (variation_id,)).fetchall()
+        # Ordered by what they say: a delta leaves changed names in another place than a build does.
+        return db.execute("SELECT * FROM clinvar_names WHERE variation_id=? ORDER BY transcript, hgvs_c, hgvs_p", (variation_id,)).fetchall()
 
     def clinvar_changes_at(self, build: str, gene: str, prefix: str) -> list[tuple[str, str | None]]:
         """ClinVar's protein changes in a gene that start with a prefix such as p.Val600: (name, classification).
@@ -584,7 +588,8 @@ class DataStore:
             return []
         rows = db.execute(
             "SELECT DISTINCT n.variation_id, n.protein_style, c.classification FROM clinvar_names n "
-            "JOIN clinvar c ON c.variation_id=n.variation_id WHERE n.gene=? AND n.protein_style LIKE ? ESCAPE '\\'",
+            "JOIN clinvar c ON c.variation_id=n.variation_id WHERE n.gene=? AND n.protein_style LIKE ? ESCAPE '\\' "
+            "ORDER BY n.variation_id, n.protein_style",
             (gene, _like_prefix(prefix)),
         ).fetchall()
         return [(row["protein_style"], row["classification"]) for row in rows]

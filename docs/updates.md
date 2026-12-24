@@ -36,6 +36,7 @@ With `updates=on`, once `varshift annotate` or the guided start has finished and
 
 - Automatic updates are switched in. A run already going, such as a guided start left open, finishes on the data it opened, and says once `New data was installed in the background; it will be used from your next session.`
 - Updates that need your approval, such as transcripts, are built and checked ahead and kept ready, so approving one takes seconds.
+- After a setup from [ready-built data](run-guide.md#2-set-up-the-databases), it first fetches the whole genome, which that setup left for later. It does so with `updates=check` and `updates=off` too, since that is the rest of a setup and not an update. ClinVar and the other databases built with the whole genome wait for it; the rest are updated meanwhile if it can't be had.
 - Before downloading, it checks there is room for the downloads and the new builds, with a tenth to spare. If there isn't, it says so once and tries again after a later run.
 - A setup or update already running in the folder wins: the updater stops at once and looks again next time.
 - A database whose update failed waits a day before it is tried again.

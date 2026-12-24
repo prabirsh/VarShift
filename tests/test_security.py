@@ -120,6 +120,9 @@ class SourceRules(unittest.TestCase):
             # Table and column names read from the database's own schema, each quoted as an identifier by
             # _quote; tests/test_fingerprint.py checks names holding quotes and spaces.
             "fingerprint.py": {"_quote", "table", "map", "names", "order"},
+            # Only names listed in DELTA_TABLES, never one from a delta file; tests/test_delta.py checks that
+            # a file with any other table or column is refused.
+            "delta.py": {"table", "columns", "key", "group"},
         }
         for path, tree in sources():
             for node in ast.walk(tree):

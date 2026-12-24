@@ -38,6 +38,9 @@ VarShift is a small Python package with no runtime dependencies. Each module has
 | `pipeline/fetch.py` | Downloads, in pieces over several connections where a server allows it, and the one-try check of whether a server answers. **The only module that opens a network connection** |
 | `pipeline/builders.py`, `pipeline/advanced_builders.py` | Turn source files into databases |
 | `pipeline/slice.py` | Cut the quick-start genome: windows around every exon and ClinVar position |
+| `pipeline/pack.py` | Read the list of a ready-built data pack, and fetch, check and unpack its files |
+| `pipeline/delta.py` | Apply a weekly delta: the changes from one ClinVar release to the next. Nothing downloads one yet |
+| `quickstart.py` | What is still to come after a setup from a pack, how far it has got, and the words for it |
 | `pipeline/updatecheck.py` | The background half of the update notice |
 | `pipeline/background.py` | The background updater: `varshift update background`, at low priority, recording what it did |
 | `pipeline/runlog.py` | The log each `setup`, `update`, `add` and background update keeps in `reports/`, with the traceback of anything that failed |
@@ -56,6 +59,7 @@ varshift-data/
   manifest.json          what is installed: which file is in use, versions, sizes, SHA-256 of each file, each database's content fingerprint, sources, licences
   genome/hg19.fa, .fai   uncompressed, for fast random access
   genome/hg38.fa, .fai
+  genome/hg19.slice.fa   only after a quick start, until the whole genome replaces it
   db/                    each name also carries its version, as in clinvar.hg19.2026-11-08.sqlite
     transcripts.hg19.sqlite, transcripts.hg38.sqlite
     clinvar.hg19.sqlite, clinvar.hg38.sqlite
@@ -67,6 +71,7 @@ varshift-data/
   scores/                phyloP, if you added it, as the original bigWig files
   update_status.json     what the last update check found
   update_events.json     what background updates did, for the notice and varshift status
+  downloads/             files under way; pack-progress.json says how far the whole genome has got after a quick start
   reports/               a report and a log of each setup and update, and what each update changed; the last 20 logs are kept
 ```
 
@@ -97,6 +102,12 @@ One file per source and build means a weekly update replaces only what changed. 
 **Why does a traceback go only into the log?** The message on screen says what went wrong and what to do next. A traceback there tells most people nothing and alarms some. The log keeps it for whoever looks into the problem, with the home folder written as `~` so it can be sent with a report.
 
 **Why does setup carry on past a failed database?** A home connection meets a server that is down for an hour more often than one that stays down. Stopping at the first failure threw away the rest of a 45-minute setup. Carrying on, keeping the failed database's downloads and building only what is missing next time costs nothing on a run that works. Second addresses are used only for a server that doesn't answer, never for a missing file or a failed checksum, which a copy can't put right.
+
+**Why install a slice of the genome first?** The genome is most of the download, and most lookups need a small part of it. The slice holds every exon and ClinVar position, so answers there are the whole genome's. Anywhere else VarShift stops with a message instead of reading bases it doesn't have. When the whole genome is ready, one save of the manifest switches to it. A process that opened the slice looks at the manifest again when it meets a position outside, and carries on with the whole genome.
+
+**Why trust a ready-built file?** Not because of where it comes from. A pack's list gives each file's size and SHA-256, packed and unpacked, and a file that differs isn't installed. The list itself is trusted because it comes over HTTPS from this project's own releases, so whoever can publish there can change both. For data straight from each source, use `from=sources`.
+
+**Why does a weekly delta name no tables of its own?** A delta is a small SQLite file from the internet that changes a database people rely on. So VarShift uses only its rows. The tables and columns are listed in `pipeline/delta.py`, a file with any other is refused before anything is written, and every statement is put together from that list. The changes go into a copy, never the database in use, and the copy must end with the content fingerprint of the new release. If it doesn't, it is deleted. `tools/build_delta.py`, which makes deltas, tries each one the same way before writing it.
 
 **Why Ensembl chain files?** UCSC's are licensed for non-commercial use by independent researchers and nonprofits only. Ensembl's gave 100% agreement with ClinVar's hg38 positions on the test set.
 
