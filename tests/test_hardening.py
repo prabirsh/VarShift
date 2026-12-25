@@ -112,7 +112,7 @@ class TheLock(WithFolder):
                 workers = [context.Process(target=_hold, args=(str(self.path), start_at, results)) for _ in range(8)]
                 for worker in workers:
                     worker.start()
-                outcomes = [results.get(timeout=60) for _ in workers]
+                outcomes = [results.get(timeout=300) for _ in workers]  # a busy computer can take a minute to start them
                 for worker in workers:
                     worker.join()
                 self.assertEqual([kind for kind, *_ in outcomes if kind not in ("held", "refused")], [])

@@ -213,14 +213,14 @@ class CheckFirst(Served):
 
     def test_a_server_found_down_is_not_asked_again(self):
         """Asking again would cost minutes of retries before the database could fail."""
-        manager = self.manager(self.catalog(uniprot=f"{self.down}/uniprot.dat.gz"), retry_delay=30)
-        asked = []
+        manager = self.manager(self.catalog(uniprot=f"{self.down}/uniprot.dat.gz"))
+        asked, waits = [], []
         real_head = manager.fetcher.head
         manager.fetcher.head = lambda url: asked.append(url) or real_head(url)
-        started = time.monotonic()
+        manager.fetcher._wait = lambda attempt, stop=None: waits.append(attempt)
         with self.assertRaises(SetupIncomplete):
             manager.setup(["hg19"])
-        self.assertLess(time.monotonic() - started, 25, "one retry alone would wait 30 seconds")
+        self.assertEqual(waits, [], "nothing is tried a second time")
         self.assertNotIn(f"{self.down}/uniprot.dat.gz", asked)
 
 

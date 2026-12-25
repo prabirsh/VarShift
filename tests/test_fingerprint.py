@@ -170,10 +170,10 @@ class RealSetups(test_manager.WithServer):
         for name, entry in entries.items():
             if "file" in entry:
                 took = []
-                while len(took) < 3 and min(took, default=9) >= 1.0:  # a busy computer can hold up one try
-                    began = time.perf_counter()
+                while len(took) < 3 and min(took, default=9) >= 1.0:
+                    began = time.process_time()  # this program's own work: a busy computer only makes it wait longer
                     fingerprint(self.data / "db" / entry["file"])
-                    took.append(time.perf_counter() - began)
+                    took.append(time.process_time() - began)
                 self.assertLess(min(took), 1.0, name)
 
     def test_a_database_installed_without_one_gets_it_at_the_next_update(self):
