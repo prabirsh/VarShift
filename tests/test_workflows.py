@@ -28,6 +28,15 @@ class EveryWorkflow(unittest.TestCase):
                 self.assertTrue((ROOT / tool).is_file(), f"{path.name} runs a missing {tool}")
 
 
+class Tests(unittest.TestCase):
+    def test_every_system_runs_the_whole_suite_with_the_tool_that_names_failures(self):
+        """The line ends there: piped into another program, a failed run could pass for a good one."""
+        text = read("ci.yml")
+        self.assertEqual(len(re.findall(r"(?m)^\s+(?:run: PYTHONPATH=src )?python tools/run_tests\.py$", text)), 2, "once for Linux, once for Windows")
+        self.assertNotIn("-m unittest", text)
+        self.assertNotIn("continue-on-error", text)
+
+
 class LinksWeekly(unittest.TestCase):
     def setUp(self):
         self.text = read("links-weekly.yml")

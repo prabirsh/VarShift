@@ -22,7 +22,9 @@ On Windows PowerShell:
 $env:PYTHONPATH = "src"; python -m unittest discover -s tests -t .
 ```
 
-All tests must pass on both. A change to HGVS naming, normalisation or the resolver also needs:
+All tests must pass on both. GitHub runs the same tests with `python tools/run_tests.py`, which also names each failed test in a note on the run's page.
+
+A change to HGVS naming, normalisation or the resolver also needs:
 
 ```bash
 varshift validate sample=20000 report=validation.md

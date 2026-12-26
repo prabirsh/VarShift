@@ -23,7 +23,7 @@ jobs:
       - name: Compile every source file
         run: python -W error -m compileall -q src tests tools
       - name: Unit and integration tests
-        run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
+        run: PYTHONPATH=src python tools/run_tests.py
       - name: Install from a clean checkout and run the demo
         run: sh install.sh bin="$RUNNER_TEMP/bin" setup=no
       - name: The package also installs with pip
@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "src"
-          python -m unittest discover -s tests -t . -v
+          python tools/run_tests.py
       - name: Install from a clean checkout and run the demo, from PowerShell
         shell: powershell
         run: .\install.ps1 -BinDir "$env:RUNNER_TEMP\bin" -NoSetup -NoPath
