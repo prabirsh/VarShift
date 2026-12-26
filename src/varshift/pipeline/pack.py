@@ -202,8 +202,14 @@ def _is_here(packed: Path, file: dict) -> bool:
     return digest.hexdigest() == file["sha256_gz"]
 
 
+def _stopped(packed: Path) -> Stopped:
+    return Stopped(f"unpacking {packed.name} stopped; the download is kept for next time")
+
+
 def _unpack(packed: Path, target: Path, file: dict, stop: threading.Event | None) -> None:
     """Unpack a file, which must come to exactly the size and SHA-256 listed. One that doesn't is removed."""
+    if stop is not None and stop.is_set():
+        raise _stopped(packed)  # before the target is opened: another setup may be writing it by now
     digest, size = hashlib.sha256(), 0
     try:
         with progress.current().step(f"unpacking {target.name}", file["size"], unit="input") as step, gzip.open(packed, "rb") as reading, open(target, "wb") as out:
@@ -215,7 +221,7 @@ def _unpack(packed: Path, target: Path, file: dict, stop: threading.Event | None
                 out.write(block)
                 step.advance(size)
                 if stop is not None and stop.is_set():
-                    raise Stopped(f"unpacking {packed.name} stopped; the download is kept for next time")
+                    raise _stopped(packed)
         if size != file["size"] or digest.hexdigest() != file["sha256"]:
             raise SetupError(f"{file['asset']} unpacks to something other than what is listed for it")
     except (gzip.BadGzipFile, EOFError, zlib.error) as exc:

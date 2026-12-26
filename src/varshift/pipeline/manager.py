@@ -80,6 +80,8 @@ RECHECK_DAYS = 7
 AHEAD = 3
 # How long a run that ends early waits for its downloads to stop. What arrived is kept either way.
 AHEAD_CLOSE_WAIT = 5.0
+# The same after Ctrl+C. Most stop within a moment; one waiting on a silent server is left to end with the program.
+AHEAD_STOP_WAIT = 2.0
 # Servers asked at once whether they answer, before setup downloads anything.
 PROBES = 8
 # Room left over after installing from the pack, whose sizes are all known beforehand.
@@ -170,8 +172,10 @@ class _Wanted:
 class _Ahead:
     """Jobs run a few at a time on background threads, each result taken when it is needed.
 
-    The threads are daemons, so Ctrl+C ends the program at once, and a download stopped that way
-    carries on the next time. Leaving the with block tells the jobs still running to stop.
+    Leaving the with block tells the jobs still running to stop, and waits for them, so none is still
+    changing the data folder when its lock is let go. After Ctrl+C the wait is short, and the threads
+    are daemons, so they never keep the program from ending. A download stopped that way carries on
+    the next time.
     """
 
     def __init__(self, workers: int = AHEAD):
@@ -186,7 +190,7 @@ class _Ahead:
         return self
 
     def __exit__(self, kind, *_) -> None:
-        self.close(0.0 if kind is KeyboardInterrupt else AHEAD_CLOSE_WAIT)
+        self.close(AHEAD_STOP_WAIT if kind is KeyboardInterrupt else AHEAD_CLOSE_WAIT)
 
     def submit(self, key: str, job: Callable[[threading.Event], object]) -> None:
         """Queue a job, which is given the stop signal. A key already queued is not queued again."""
@@ -225,7 +229,8 @@ class _Ahead:
             self._jobs.put(None)
         deadline = time.monotonic() + wait
         for thread in self._threads:
-            thread.join(max(0.0, deadline - time.monotonic()))
+            while thread.is_alive() and (left := deadline - time.monotonic()) > 0:
+                thread.join(min(left, 0.1))  # one long wait can't be interrupted by Ctrl+C on Windows
 
 
 class DataManager:

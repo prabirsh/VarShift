@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,8 +26,8 @@ from varshift.errors import OutsideSlice, SetupError, VarShiftError
 from varshift.genome import FastaFile
 from varshift.pipeline import background, pack
 from varshift.pipeline.demo import build_demo_store
-from varshift.pipeline.fetch import Unreachable
-from varshift.pipeline.manager import DataManager, load_catalog
+from varshift.pipeline.fetch import Stopped, Unreachable
+from varshift.pipeline.manager import DataManager, _Ahead, load_catalog
 from varshift.session import Session
 from varshift.store import DOWNLOAD_DIR, GENOME_DIR, MANIFEST, DataStore
 
@@ -485,6 +486,52 @@ class FallingBack(WithPack):
         self.assertNotIn("hg19.slice.fa.gz", self.assets_fetched(), "what arrived isn't fetched again")
         self.assertEqual({name for name, entry in manager.load_manifest()["files"].items() if "from_pack" in entry}, QUICK)
         self.assertEqual(list((manager.data_dir / DOWNLOAD_DIR).iterdir()), [])
+
+    def test_ctrl_c_waits_for_a_file_being_unpacked_before_letting_go_of_the_folder(self):
+        """A stopped unpacking removes its file. After the lock is let go, that could be the file of the next setup."""
+        under_way, ended, lock_there = threading.Event(), [], []
+        real = pack._unpack
+
+        def unpack(packed, target, file, stop):
+            if "slice" in target.name or under_way.is_set():
+                return real(packed, target, file, stop)
+            under_way.set()
+            stop.wait(60)
+            time.sleep(0.3)  # a slow computer
+            lock_there.append((manager.data_dir / ".lock").exists())
+            ended.append(target.name)
+            return real(packed, target, file, stop)
+
+        def ctrl_c(*_):
+            self.assertTrue(under_way.wait(60))
+            raise KeyboardInterrupt
+
+        manager = self.manager_of(self.root / "data")
+        packs = manager.read_packs(["hg19"])[0]
+        with mock.patch.object(pack, "_unpack", unpack), mock.patch.object(manager, "_install_packed", ctrl_c), self.assertRaises(KeyboardInterrupt):
+            manager.setup(["hg19"], packs=packs)
+        self.assertEqual(len(ended), 1, "setup returned while a file was still being unpacked")
+        self.assertEqual(lock_there, [True], "the lock was let go while a file was still being unpacked")
+
+    def test_one_told_to_stop_before_it_unpacks_leaves_the_file_there_alone(self):
+        """It may be the next setup's by now, when the stop came during a long download."""
+        file = json.loads((self.www / "pack-hg19.json").read_text(encoding="utf-8"))["files"]["civic"]
+        target, stop = self.root / "civic.sqlite", threading.Event()
+        target.write_bytes(b"the next setup's")
+        stop.set()
+        with self.assertRaises(Stopped):
+            pack._unpack(self.www / file["asset"], target, file, stop)
+        self.assertEqual(target.read_bytes(), b"the next setup's")
+
+    def test_ctrl_c_doesn_t_wait_long_for_a_silent_server(self):
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+        with mock.patch("varshift.pipeline.manager.AHEAD_STOP_WAIT", 0.2), self.assertRaises(KeyboardInterrupt), _Ahead() as ahead:
+            ahead.submit("x", lambda stop: answer.wait(60))
+            while not ahead._futures["x"].running():
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+        self.assertEqual(ahead.busy(), {"x"}, "it was left behind, to end with the program")
 
     def test_too_little_room_stops_before_anything_is_changed(self):
         from varshift.pipeline import fetch
